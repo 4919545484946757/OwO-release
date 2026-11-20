@@ -1082,7 +1082,6 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* thread_manager,
     try {context_verifier_=std::make_unique<compatibility::UiaTextVerifier>();}
     catch(...){Deactivate();return E_OUTOFMEMORY;}
     compatibility::current_text_verifier=context_verifier_.get();
-    prefetch_context_metadata();
     return S_OK;
 }
 
@@ -1164,7 +1163,6 @@ HRESULT TextService::OnSetFocus(const BOOL foreground) {
         agent_context_id_.clear();
     } else {
         sync_scheme_keyboard_hook();
-        prefetch_context_metadata();
         if (!had_focus) rotate_agent_context();
         if (has_composition()) update_candidate_window();
     }
@@ -1212,11 +1210,11 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* document_manager,
     foreground_focus_ = document_manager != nullptr;
     sync_scheme_keyboard_hook();
     if(context_verifier_)context_verifier_->invalidate();
-    if(foreground_focus_)prefetch_context_metadata();
     return S_OK;
 }
 
 HRESULT TextService::OnPushContext(ITfContext*) {
+    if (context_verifier_) context_verifier_->invalidate();
     clear_candidate_undo();
     cancel_scheme_picker();
     if (is_agent_mode()) cancel_agent_session();
@@ -1228,6 +1226,7 @@ HRESULT TextService::OnPushContext(ITfContext*) {
 }
 
 HRESULT TextService::OnPopContext(ITfContext* context) {
+    if (context_verifier_) context_verifier_->invalidate();
     cancel_scheme_picker();
     const bool agent_mode = is_agent_mode();
     if (agent_mode) cancel_agent_session();
@@ -1248,7 +1247,6 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
 HRESULT TextService::OnSetThreadFocus() {
     foreground_focus_ = true;
     sync_scheme_keyboard_hook();
-    prefetch_context_metadata();
     if (agent_context_id_.empty()) rotate_agent_context();
     if (has_composition()) update_candidate_window();
     return S_OK;
@@ -7135,13 +7133,6 @@ bool TextService::plugin_context_allowed(ITfContext* context, bool* pending, boo
     activation_trace("CONTEXT_EDIT_RESULT", result, context);
     activation_trace(safe ? "CONTEXT_ALLOWED" : "CONTEXT_DENIED", S_OK, context);
     return SUCCEEDED(request) && SUCCEEDED(result) && safe;
-}
-
-void TextService::prefetch_context_metadata(){
-    GUITHREADINFO focus{sizeof(focus)};DWORD pid{};
-    if(context_verifier_ && GetGUIThreadInfo(GetCurrentThreadId(),&focus) && focus.hwndFocus &&
-       GetWindowThreadProcessId(focus.hwndFocus,&pid)==GetCurrentThreadId() && pid==GetCurrentProcessId())
-        context_verifier_->request(focus.hwndFocus,pid,GetCurrentThreadId());
 }
 
 bool TextService::plugin_should_eat_key(ITfContext* context, WPARAM key, LPARAM flags) {

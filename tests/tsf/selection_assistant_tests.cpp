@@ -82,6 +82,17 @@ struct SelectionAssistantTestAccess {
         check(store->writes==before_stale && store->text==L"前文 hello 后文","focus loss cannot replace text");
         service->foreground_focus_=true;
         store->hide_input_scope=true;
+        service->context_verifier_ = std::make_unique<compatibility::UiaTextVerifier>([](compatibility::UiaTextVerifier::Proof target) {
+            target.ready = true;
+            target.allow_scope_fallback = true;
+            target.result = S_OK;
+            return target; // simulated ordinary-only custom editor metadata
+        });
+        compatibility::current_text_verifier=service->context_verifier_.get();
+        const auto verification_deadline=GetTickCount64()+600;
+        const auto process=GetCurrentProcessId(), thread=GetCurrentThreadId();
+        while (!service->context_verifier_->snapshot(store->window,process,thread).ready &&
+               GetTickCount64()<verification_deadline) Sleep(5);
         check(select(3,8), "restore selection without scope metadata");
         const auto reads=store->reads;
         check(service->selection_assistant_.test(context,'V') && service->selection_assistant_.key(context,'V'),

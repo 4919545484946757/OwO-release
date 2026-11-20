@@ -1,7 +1,6 @@
 #include "owo/tsf/input_method_context.h"
 #include "activation_trace.h"
 #include "owo/compatibility/input_context.h"
-#include "owo/compatibility/accessible_edit.h"
 #include "owo/compatibility/uia_text_verifier.h"
 #include <initguid.h>
 #include <inputscope.h>
@@ -129,7 +128,6 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
     if (SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal)
         (void)value.punkVal->QueryInterface(IID_PPV_ARGS(&scope));
     const bool native_fallback = native_scope_fallback_allowed(hr,value.vt);
-    scope_missing = native_fallback;
     VariantClear(&value);
     if (!scope) {
         activation_trace("CONTEXT_SCOPE_UNAVAILABLE", E_NOINTERFACE, context);
@@ -137,44 +135,28 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
         // assume a default: independently verify the focused native text control.
         // Explicit scopes (including PRIVATE/password) never take this fallback.
         if (native_fallback) {
-            ComPtr<ITfContextView> view; HWND window{};
-            GUITHREADINFO focus{sizeof(focus)};
-            if (SUCCEEDED(context->GetActiveView(&view)) && view && SUCCEEDED(view->GetWnd(&window)) &&
-                GetGUIThreadInfo(GetCurrentThreadId(), &focus)) {
-                const auto native = inspect_native_edit_scope(window, focus.hwndFocus);
-                activation_trace(native == InputMethodContextSafety::allowed ? "CONTEXT_NATIVE_SCOPE_ALLOWED" :
-                                 "CONTEXT_NATIVE_SCOPE_DENIED", S_OK, context);
-                if (native == InputMethodContextSafety::sensitive) facts.sensitive_scope = true;
-                if (native == InputMethodContextSafety::read_only) facts.read_only = true;
-                if (native == InputMethodContextSafety::disabled) facts.disabled = true;
-                facts.scope_known = native == InputMethodContextSafety::allowed;
-                resolved.native_scope = facts.scope_known;
-                if(native==InputMethodContextSafety::unknown && window && focus.hwndFocus &&
-                   (window==focus.hwndFocus || IsChild(window,focus.hwndFocus))){
-                    const auto accessible=compatibility::inspect_accessible_edit(focus.hwndFocus,GetCurrentProcessId(),GetCurrentThreadId());
-                    activation_trace("CONTEXT_MSAA_RESULT",accessible.result,context);
-                    activation_trace("CONTEXT_MSAA_ROLE",static_cast<HRESULT>(accessible.role),context);
-                    activation_trace("CONTEXT_MSAA_STATE",static_cast<HRESULT>(accessible.state),context);
-                    activation_trace("CONTEXT_IA2_RESULT",accessible.ia2_result,context);
-                    facts.scope_known=accessible.resolution.decision==compatibility::Decision::allowed;
-                    if(accessible.resolution.reason==compatibility::Reason::password)facts.sensitive_scope=true;
-                    if(accessible.resolution.reason==compatibility::Reason::read_only)facts.read_only=true;
-                    const bool unresolved_wrapper = accessible.result == S_OK && compatibility::is_unresolved_client_wrapper(
-                        accessible.role, static_cast<DWORD>(accessible.state));
-                    if(accessible.resolution.reason==compatibility::Reason::disabled && !unresolved_wrapper)facts.disabled=true;
-                    // A structural wrapper is not evidence about the real
-                    // editor. Require a positive UIA proof, for typing only.
-                    if (unresolved_wrapper) scope_missing = false;
-                    if((accessible.resolution.decision==compatibility::Decision::unknown || unresolved_wrapper) && compatibility::current_text_verifier){
-                        const auto proof=compatibility::current_text_verifier->snapshot(focus.hwndFocus,GetCurrentProcessId(),GetCurrentThreadId());
-                        activation_trace("CONTEXT_UIA_METADATA",proof.result,context);
-                        resolved.pending_verification=proof.result==E_PENDING;
-                        if (unresolved_wrapper) verified_wrapper_edit = proof.access.decision == compatibility::Decision::allowed;
-                        else facts.scope_known=proof.access.decision==compatibility::Decision::allowed;
-                        if(proof.access.reason==compatibility::Reason::password)facts.sensitive_scope=true;
-                        if(proof.access.reason==compatibility::Reason::read_only)facts.read_only=true;
-                        if(proof.access.reason==compatibility::Reason::disabled)facts.disabled=true;
-                    }
+            using compatibility::Decision;
+            using compatibility::Reason;
+            facts.scope_known = native_restriction.decision == Decision::allowed;
+            resolved.native_scope = facts.scope_known;
+            activation_trace(facts.scope_known ? "CONTEXT_NATIVE_SCOPE_ALLOWED" : "CONTEXT_NATIVE_SCOPE_DENIED", S_OK, context);
+            if (native_restriction.decision == Decision::unknown && compatibility::current_text_verifier &&
+                resolved.view && resolved.focus && resolved.process == GetCurrentProcessId() &&
+                resolved.thread == GetCurrentThreadId() &&
+                (resolved.view == resolved.focus || IsChild(resolved.view,resolved.focus))) {
+                // Never send WM_GETOBJECT—or invoke an app's COM provider—
+                // inside a key callback or a synchronous TSF edit lock.
+                const auto proof = compatibility::current_text_verifier->snapshot(
+                    resolved.focus,resolved.process,resolved.thread);
+                activation_trace("CONTEXT_ACCESSIBILITY_METADATA",proof.result,context);
+                resolved.pending_verification = !proof.ready;
+                if (proof.ready) {
+                    scope_missing = proof.allow_scope_fallback;
+                    verified_wrapper_edit = proof.typing_only;
+                    facts.scope_known = proof.access.decision == Decision::allowed && !proof.typing_only;
+                    facts.sensitive_scope |= proof.access.reason == Reason::password;
+                    facts.read_only |= proof.access.reason == Reason::read_only;
+                    facts.disabled |= proof.access.reason == Reason::disabled;
                 }
             }
         }

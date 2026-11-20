@@ -1,11 +1,15 @@
 #pragma once
 #include "owo/compatibility/input_context.h"
+#include "owo/compatibility/accessible_edit.h"
 #include <ole2.h>
 #include <UIAutomation.h>
 #include <wrl/client.h>
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
-#include <thread>
+#include <new>
 
 namespace owo::compatibility {
 struct UiaCaretProof {Resolution access{};HRESULT result{E_ACCESSDENIED};};
@@ -74,46 +78,141 @@ struct UiaCaretProof {Resolution access{};HRESULT result{E_ACCESSDENIED};};
     VariantClear(&value);
     return proof;
 }
-// One bounded metadata worker per active TextService. No TSF interface or text
-// crosses apartments. The GUI thread never waits for its own UIA provider.
+// Demand-driven, bounded metadata verification. No editor COM interfaces or
+// text cross apartments. Provider calls never hold the state mutex or run on
+// the application thread; a retired worker owns its state and the DLL.
 class UiaTextVerifier final {
 public:
     struct Proof {
         HWND focus{}; DWORD pid{}, thread{};
         ULONGLONG captured{}, revision{};
         Resolution access{}; HRESULT result{E_PENDING};
+        bool ready{}, typing_only{}, allow_scope_fallback{};
     };
-    UiaTextVerifier():worker_([this]{run();}){}
-    ~UiaTextVerifier(){ {std::lock_guard lock(mutex_);stopping_=true;}ready_.notify_one();worker_.join(); }
+    using Probe = Proof (*)(Proof);
+    explicit UiaTextVerifier(Probe probe = nullptr) : state_(std::make_shared<State>()) {
+        state_->test_probe = probe;
+    }
+    ~UiaTextVerifier() {
+        std::lock_guard lock(state_->mutex);
+        state_->stopping = true;
+        state_->ready.notify_one();
+    }
     UiaTextVerifier(const UiaTextVerifier&)=delete;
     UiaTextVerifier& operator=(const UiaTextVerifier&)=delete;
     [[nodiscard]] static bool current(const Proof& proof,HWND focus,DWORD pid,DWORD thread,ULONGLONG revision,ULONGLONG now){
         return proof.focus==focus&&proof.pid==pid&&proof.thread==thread&&revision&&proof.revision==revision&&
             proof.captured&&now>=proof.captured&&now-proof.captured<=150;
     }
-    void request(HWND focus,DWORD pid,DWORD thread){
-        std::lock_guard lock(mutex_);
-        if(wanted_.focus!=focus || wanted_.pid!=pid || wanted_.thread!=thread){
-            wanted_={focus,pid,thread,0,++revision_};proof_={};ready_.notify_one();
-        }
+    void invalidate() {
+        std::lock_guard lock(state_->mutex);
+        state_->wanted = {};
+        state_->proof = {};
+        state_->retry_after = 0;
+        ++state_->revision;
+        state_->ready.notify_one();
     }
-    void invalidate(){std::lock_guard lock(mutex_);wanted_={};proof_={};++revision_;ready_.notify_one();}
     [[nodiscard]] Proof snapshot(HWND focus,DWORD pid,DWORD thread){
-        request(focus,pid,thread);
-        std::lock_guard lock(mutex_);
+        if (!focus || !pid || !thread) return {};
+        auto& state = *state_;
+        std::lock_guard lock(state.mutex);
         const auto now=GetTickCount64();
-        if(!current(proof_,focus,pid,thread,revision_,now))return {};
-        return proof_;
+        if (state.wanted.focus != focus || state.wanted.pid != pid || state.wanted.thread != thread) {
+            state.wanted = {focus,pid,thread,0,++state.revision};
+            state.proof = {};
+            state.retry_after = 0;
+        }
+        const auto result = current(state.proof, focus, pid, thread, state.revision, now)
+            ? state.proof : Proof{};
+        // At most one pending refresh. A slow verifier must not be retried on
+        // every key: throttle from completion, including timeouts.
+        if ((!result.ready || now - result.captured >= 100) && !state.wanted.captured &&
+            now >= state.retry_after) {
+            state.wanted.captured = now;
+            if (!state.running && !start_worker()) state.wanted.captured = 0;
+            else state.ready.notify_one();
+        }
+        return result;
+    }
+
+    [[nodiscard]] static Proof policy(Proof target, const AccessibleEditEvidence& msaa,
+                                      const UiaCaretProof& uia) noexcept {
+        const bool wrapper = can_verify_wrapper(msaa);
+        target.ready = true;
+        target.access = wrapper || msaa.resolution.decision == Decision::unknown ? uia.access : msaa.resolution;
+        target.result = wrapper || msaa.resolution.decision == Decision::unknown ? uia.result : msaa.result;
+        target.typing_only = wrapper && target.access.decision == Decision::allowed;
+        target.allow_scope_fallback = !wrapper && target.access.decision == Decision::unknown;
+        return target;
     }
 private:
-    static Proof query(IUIAutomation2* automation,IUIAutomationCacheRequest* cache,Proof target){
-        target.access={};target.result=E_ACCESSDENIED;
-        DWORD owner{};GUITHREADINFO info{sizeof(info)};
-        if(!target.focus || GetWindowThreadProcessId(target.focus,&owner)!=target.thread || owner!=target.pid ||
-           !GetGUIThreadInfo(target.thread,&info) || info.hwndFocus!=target.focus)return target;
+    struct State {
+        std::mutex mutex;
+        std::condition_variable ready;
+        bool stopping{}, running{};
+        Proof wanted{}, proof{};
+        ULONGLONG revision{}, retry_after{};
+        Probe test_probe{};
+    };
+    struct Run { std::shared_ptr<State> state; HMODULE module{}; };
+    static inline std::atomic_uint active_workers_{};
+    static constexpr unsigned kHostWorkerLimit = 2;
+
+    static bool can_verify_wrapper(const AccessibleEditEvidence& msaa) noexcept {
+        return msaa.result == S_OK && msaa.resolution.reason == Reason::disabled &&
+            is_unresolved_client_wrapper(msaa.role,static_cast<DWORD>(msaa.state));
+    }
+    bool start_worker() {
+        if (active_workers_.fetch_add(1) >= kHostWorkerLimit) {
+            active_workers_.fetch_sub(1);
+            return false;
+        }
+        HMODULE module{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(&thread_entry), &module)) {
+            active_workers_.fetch_sub(1);
+            return false;
+        }
+        auto* run = new (std::nothrow) Run{state_,module};
+        HANDLE thread = run ? CreateThread(nullptr,0,thread_entry,run,0,nullptr) : nullptr;
+        if (!thread) {
+            delete run;
+            active_workers_.fetch_sub(1);
+            FreeLibrary(module);
+            return false;
+        }
+        state_->running = true; // worker cannot enter the state until the caller releases the mutex
+        CloseHandle(thread);
+        return true;
+    }
+    static DWORD WINAPI thread_entry(void* raw) noexcept {
+        HMODULE module{};
+        {
+            std::unique_ptr<Run> run(static_cast<Run*>(raw));
+            module = run->module;
+            try { work(*run->state); }
+            catch (...) {
+                std::lock_guard lock(run->state->mutex);
+                run->state->running = false;
+                run->state->wanted.captured = 0;
+            }
+            active_workers_.fetch_sub(1);
+        } // release COM objects and all C++ captures before releasing the DLL
+        FreeLibraryAndExitThread(module,0);
+    }
+    static bool focus_matches(const Proof& target) noexcept {
+        DWORD owner{};
+        GUITHREADINFO info{sizeof(info)};
+        const auto foreground=GetForegroundWindow();
+        return target.focus && GetWindowThreadProcessId(target.focus,&owner)==target.thread && owner==target.pid &&
+            GetGUIThreadInfo(target.thread,&info) && info.hwndFocus==target.focus &&
+            foreground && GetAncestor(target.focus,GA_ROOT)==foreground;
+    }
+    static UiaCaretProof query_uia(IUIAutomation2* automation,IUIAutomationCacheRequest* cache,const Proof& target){
+        if (!automation || !cache) return {};
         Microsoft::WRL::ComPtr<IUIAutomationElement> element;
-        target.result=automation->GetFocusedElementBuildCache(cache,&element);
-        if(FAILED(target.result)||!element)return target;
+        const auto result=automation->GetFocusedElementBuildCache(cache,&element);
+        if(FAILED(result)||!element)return {{},result};
         auto verified=inspect_uia_text_caret(element.Get(),target.pid,true);
         if(verified.access.decision==Decision::unknown){
             const auto focused_edit=inspect_uia_focused_edit(element.Get(),target.pid);
@@ -126,37 +225,76 @@ private:
                 if(alternative.access.decision!=Decision::unknown)verified=alternative;
             }
         }
-        target.result=verified.result;target.access=verified.access;
-        if(!GetGUIThreadInfo(target.thread,&info)||info.hwndFocus!=target.focus)target.access={};
-        // Age includes query time; a slow provider never creates a fresh proof.
-        return target;
+        return verified;
     }
-    void run(){
-        const auto initialized=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        if(FAILED(initialized))return;
-        {
-            Microsoft::WRL::ComPtr<IUIAutomation2> automation;
-            const auto created=CoCreateInstance(__uuidof(CUIAutomation8),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation));
-            if(SUCCEEDED(created)&&SUCCEEDED(automation->put_ConnectionTimeout(100))&&SUCCEEDED(automation->put_TransactionTimeout(100))){
-                Microsoft::WRL::ComPtr<IUIAutomationCacheRequest> cache;
-                auto cache_result=automation->CreateCacheRequest(&cache);
-                for(auto property:{UIA_ProcessIdPropertyId,UIA_IsPasswordPropertyId,UIA_IsEnabledPropertyId})
-                    if(SUCCEEDED(cache_result))cache_result=cache->AddProperty(property);
-                if(FAILED(cache_result)){cache.Reset();automation.Reset();CoUninitialize();return;}
-                std::unique_lock lock(mutex_);
-                while(!stopping_){
-                    if(!wanted_.focus){ready_.wait(lock,[&]{return stopping_||wanted_.focus;});continue;}
-                    auto target=wanted_;target.captured=GetTickCount64();
-                    lock.unlock();auto value=query(automation.Get(),cache.Get(),target);lock.lock();
-                    if(value.revision==revision_ && !stopping_)proof_=value;
-                    ready_.wait_for(lock,std::chrono::milliseconds(25),[&]{return stopping_||wanted_.revision!=target.revision;});
+    static void work(State& state) {
+        struct Apartment {
+            HRESULT status{CoInitializeEx(nullptr,COINIT_MULTITHREADED)};
+            ~Apartment() { if (SUCCEEDED(status)) CoUninitialize(); }
+        } apartment;
+        Microsoft::WRL::ComPtr<IUIAutomation2> automation;
+        Microsoft::WRL::ComPtr<IUIAutomationCacheRequest> cache;
+        bool uia_attempted = false;
+        std::unique_lock lock(state.mutex);
+        while (!state.stopping) {
+            if (!state.wanted.captured) {
+                const auto revision = state.revision;
+                const auto now = GetTickCount64();
+                // Keep a proven, fast custom editor usable across pauses in
+                // typing. Never keep polling an unproven or protected one.
+                const bool warm = current(state.proof,state.wanted.focus,state.wanted.pid,
+                    state.wanted.thread,revision,now) && state.proof.ready &&
+                    (state.proof.access.decision==Decision::allowed || state.proof.allow_scope_fallback);
+                const auto delay = warm ? 100 - (std::min)(now - state.proof.captured, 80ULL) : 300;
+                const bool changed = state.ready.wait_for(lock,std::chrono::milliseconds(delay),
+                    [&]{return state.stopping || state.revision!=revision || state.wanted.captured;});
+                if (state.stopping) break;
+                if (changed && !state.wanted.captured) continue;
+                if (!changed) {
+                    if (!warm) break;
+                    state.wanted.captured=GetTickCount64();
+                }
+            }
+            auto target=state.wanted;
+            target.captured=GetTickCount64();
+            lock.unlock();
+            Proof value;
+            if (state.test_probe) value = state.test_probe(target);
+            else if (SUCCEEDED(apartment.status) && focus_matches(target)) {
+                const auto msaa=inspect_accessible_edit(target.focus,target.pid,target.thread);
+                const bool wrapper=can_verify_wrapper(msaa);
+                UiaCaretProof uia;
+                if ((wrapper || msaa.resolution.decision==Decision::unknown) && focus_matches(target)) {
+                    if (!uia_attempted) {
+                        uia_attempted = true;
+                        const auto created=CoCreateInstance(__uuidof(CUIAutomation8),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation));
+                        if (SUCCEEDED(created) && SUCCEEDED(automation->put_ConnectionTimeout(100)) &&
+                            SUCCEEDED(automation->put_TransactionTimeout(100))) {
+                            auto status=automation->CreateCacheRequest(&cache);
+                            for (auto property:{UIA_ProcessIdPropertyId,UIA_IsPasswordPropertyId,UIA_IsEnabledPropertyId})
+                                if (SUCCEEDED(status)) status=cache->AddProperty(property);
+                            if (FAILED(status)) cache.Reset();
+                        }
+                    }
+                    uia=query_uia(automation.Get(),cache.Get(),target);
+                }
+                if (focus_matches(target)) value=policy(target,msaa,uia);
+            }
+            lock.lock();
+            if (state.revision==target.revision && !state.stopping) {
+                state.wanted.captured=0;
+                const auto now=GetTickCount64();
+                if (value.ready && current(value,target.focus,target.pid,target.thread,target.revision,now))
+                    state.proof=value;
+                else {
+                    state.proof={};
+                    state.retry_after=now+250;
                 }
             }
         }
-        CoUninitialize();
+        state.running=false;
     }
-    std::mutex mutex_;std::condition_variable ready_;bool stopping_{};
-    Proof wanted_{},proof_{};ULONGLONG revision_{};std::thread worker_;
+    std::shared_ptr<State> state_;
 };
 // Trivial TLS pointer: ownership belongs to TextService and is cleared before
 // worker shutdown / COM server release. No DLL-unload thread-local destructor.
