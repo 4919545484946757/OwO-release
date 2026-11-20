@@ -39,6 +39,7 @@ public sealed partial class MainPage
         Toggle(nameof(SettingsSnapshot.CandidateSingleCharacterFirstEnabled), CandidateSingleCharacterFirst);
         Toggle(nameof(SettingsSnapshot.CandidateImmediateCommitEnabled), CandidateImmediateCommit);
         Toggle(nameof(SettingsSnapshot.FocusLossCommitEnabled), FocusLossCommit);
+        Toggle(nameof(SettingsSnapshot.CandidateUndoEnabled), CandidateUndo);
         Card(nameof(SettingsSnapshot.CandidatePageSize), CandidatePageSizeCard, "每页候选数", "候选 显示 数量");
         Card(nameof(SettingsSnapshot.CandidateWrapLength), CandidateWrapLengthCard, "候选词换行长度", "长词 换行");
         Card(nameof(SettingsSnapshot.CandidatePartitionEnabled), CandidatePartitionCard, "候选分区", "字典区 单字区");
@@ -46,6 +47,7 @@ public sealed partial class MainPage
             "完整单字拼音时单字区优先", "候选 分区 单字 多字 顺序 每页", () => CandidatePartition.IsOn, "请先开启候选分区。");
         Card(nameof(SettingsSnapshot.CandidateImmediateCommitEnabled), CandidateImmediateCommitCard, "候选词即时上屏", "暂存 组合 上屏");
         Card(nameof(SettingsSnapshot.FocusLossCommitEnabled), FocusLossCommitCard, "失焦保护", "候选框 关闭 上屏");
+        Card(nameof(SettingsSnapshot.CandidateUndoEnabled), CandidateUndoCard, "Ctrl+Z 撤销后重新选词", "撤销兼容 回撤 恢复拼音 候选栏 重新选词");
 
         Toggle(nameof(SettingsSnapshot.ChinesePunctuationEnabled), ChinesePunctuation);
         Toggle(nameof(SettingsSnapshot.PinyinSymbolCompatibilityEnabled), PinyinSymbolCompatibility);

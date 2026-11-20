@@ -8,7 +8,7 @@
 
 namespace owo::config {
 
-inline constexpr std::uint32_t kConfigSchemaVersion = 23;
+inline constexpr std::uint32_t kConfigSchemaVersion = 24;
 
 // Append-only bit order: each physical ASCII punctuation has its own preference.
 inline constexpr std::string_view kChinesePunctuationSources = ",.<>?;:[]{}\\|-_+=`~'\"()!$^";
@@ -36,6 +36,7 @@ struct AppConfig {
     bool candidate_single_character_first_enabled{true};
     bool candidate_immediate_commit_enabled{true};
     bool focus_loss_commit_enabled{false};
+    bool candidate_undo_enabled{true};
     bool user_learning_enabled{true};
     std::uint32_t user_learning_sensitivity{10};
     bool user_lexicon_completion_enabled{true};

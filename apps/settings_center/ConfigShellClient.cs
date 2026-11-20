@@ -34,6 +34,7 @@ internal sealed record SettingsSnapshot(string InputScheme,
     public bool PinyinSymbolCompatibilityEnabled { get; init; } = true;
     public bool CandidateSelectionNumpad { get; init; }
     public bool SyntaxCollocationEnabled { get; init; }
+    public bool CandidateUndoEnabled { get; init; } = true;
     public string InputSchemeOrder { get; init; } = "";
     public bool InputSchemePickerEnabled { get; init; } = true;
     public string PinyinPreviewLocation { get; init; } = "candidate";
@@ -134,6 +135,7 @@ internal sealed class ConfigShellClient
             PinyinSymbolCompatibilityEnabled = bool.Parse(values["pinyin_symbol_compatibility_enabled"]),
             CandidateSelectionNumpad = values.TryGetValue("candidate_selection_numpad", out var keypad) && bool.Parse(keypad),
             SyntaxCollocationEnabled = values.TryGetValue("syntax_collocation_enabled", out var syntax) && bool.Parse(syntax),
+            CandidateUndoEnabled = !values.TryGetValue("candidate_undo_enabled", out var undo) || bool.Parse(undo),
             PinyinPreviewLocation = values.GetValueOrDefault("pinyin_preview_location", "candidate"),
             InputSchemeOrder = values.GetValueOrDefault("input_scheme_order", ""),
             InputSchemePickerEnabled = !values.TryGetValue("input_scheme_picker_enabled", out var picker) || bool.Parse(picker),
@@ -189,7 +191,8 @@ internal sealed class ConfigShellClient
                   JoinShortcuts(value.SeparatorShortcuts), value.PinyinPreviewLocation, value.InputSchemeOrder,
                   value.InputSchemePickerEnabled.ToString().ToLowerInvariant(),
                   value.CandidateSelectionNumpad.ToString().ToLowerInvariant(),
-                  value.SyntaxCollocationEnabled.ToString().ToLowerInvariant()], cancellationToken);
+                  value.SyntaxCollocationEnabled.ToString().ToLowerInvariant(),
+                  value.CandidateUndoEnabled.ToString().ToLowerInvariant()], cancellationToken);
 
     private static string[] SplitShortcuts(string value) =>
         value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

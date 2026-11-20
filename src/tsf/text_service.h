@@ -311,8 +311,9 @@ private:
                                  std::optional<CandidateUndoEvidence>);
     void clear_candidate_undo() noexcept;
     bool observe_candidate_undo_key(ITfContext*, WPARAM, LPARAM);
-    bool candidate_undo_matches(bool undone);
+    bool candidate_undo_matches_committed();
     void poll_candidate_undo();
+    void restore_candidate_undo();
     [[nodiscard]] bool should_eat_key(WPARAM key) const noexcept;
     [[nodiscard]] std::optional<std::wstring> chinese_punctuation_for_key(
         WPARAM key, bool advance_quote_state = false);
@@ -466,6 +467,8 @@ private:
     };
     std::optional<CandidateUndoRecord> candidate_undo_;
     std::uint64_t candidate_undo_probe_until_{};
+    std::uint64_t candidate_undo_ticket_{};
+    bool candidate_undo_read_pending_{};
     bool undo_preview_in_window_{};
     std::vector<std::size_t> manual_breaks_;
     std::size_t input_cursor_{0};

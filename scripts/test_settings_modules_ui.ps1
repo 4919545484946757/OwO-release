@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$PublishDirectory = '', [switch]$FreshAutoSaveDefaults)
+param([string]$PublishDirectory = '', [switch]$FreshAutoSaveDefaults, [switch]$CandidateUndoOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -74,9 +74,9 @@ function Wait-Enabled($window, [string]$id) {
     } until ([DateTime]::UtcNow -ge $deadline)
     throw "Control did not become ready: $id"
 }
-function Select-Scheme($window, $process, [string]$name) {
-    Navigate $window '输入方案'
-    $combo = Find-Id $window 'InputScheme'
+function Select-Scheme($window, $process, [string]$name, [string]$comboId = 'InputScheme') {
+    if ($comboId -eq 'InputScheme') { Navigate $window '输入方案' }
+    $combo = Find-Id $window $comboId
     $expand = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expand.Expand()
     Start-Sleep -Milliseconds 150
@@ -98,7 +98,8 @@ function Select-Scheme($window, $process, [string]$name) {
     Start-Sleep -Milliseconds 300
 }
 
-foreach ($scheme in @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie')) {
+$fixtureSchemes = if ($CandidateUndoOnly) { @('full_pinyin') } else { @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie') }
+foreach ($scheme in $fixtureSchemes) {
     $fixture = Join-Path $testRoot ($scheme -replace '[^a-zA-Z0-9_]', '_')
     [void](New-Item -ItemType Directory -Path $fixture)
     $config = Join-Path $fixture 'owo.conf'
@@ -111,7 +112,7 @@ foreach ($scheme in @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie
     Save-Field $config 'chinese_punctuation_mask' '3'
     Save-Field $config 'user_learning_sensitivity' '2'
     $preferences = Join-Path $fixture 'settings-ui.json'
-    if (-not $FreshAutoSaveDefaults -or $scheme -ne 'full_pinyin') {
+    if ((-not $FreshAutoSaveDefaults -and -not $CandidateUndoOnly) -or $scheme -ne 'full_pinyin') {
         [IO.File]::WriteAllText($preferences, '{"AutoSaveEnabled":false}')
     }
     $startInfo = New-Object Diagnostics.ProcessStartInfo
@@ -138,6 +139,44 @@ foreach ($scheme in @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie
         $builtIn = $scheme -ne 'plugin:example.input/cangjie'
         $phonetic = $scheme -eq 'full_pinyin'
         Navigate $window '候选与输入'
+        Check-Enabled $window 'CandidateUndo' $phonetic
+        if ($CandidateUndoOnly) {
+            if ($phonetic) {
+                $undoToggle = (Find-Id $window 'CandidateUndo').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+                if ($undoToggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
+                    throw 'Candidate Undo must default on.'
+                }
+                $undoToggle.Toggle()
+                $deadline = [DateTime]::UtcNow.AddSeconds(8)
+                do {
+                    Start-Sleep -Milliseconds 150
+                    $saved = Read-Config $config
+                } until ($saved['candidate_undo_enabled'] -eq 'false' -or [DateTime]::UtcNow -ge $deadline)
+                if ($saved['candidate_undo_enabled'] -ne 'false' -or $saved['candidate_page_size'] -ne '9') {
+                    throw 'Candidate Undo did not auto-save independently.'
+                }
+                $script:checks++
+                Select-Scheme $window $process '精确编码（实验性）' 'SettingsSchemeSelector'
+                Check-Enabled $window 'CandidateUndo' $false
+                Select-Scheme $window $process '全拼' 'SettingsSchemeSelector'
+                Check-Enabled $window 'CandidateUndo' $true
+                $undoToggle = (Find-Id $window 'CandidateUndo').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+                if ($undoToggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) {
+                    throw 'Switching configuration scope lost the saved Candidate Undo setting.'
+                }
+                $script:checks++
+                $undoToggle.Toggle()
+                $deadline = [DateTime]::UtcNow.AddSeconds(8)
+                do {
+                    Start-Sleep -Milliseconds 150
+                    $saved = Read-Config $config
+                } until ($saved['candidate_undo_enabled'] -ne 'false' -or [DateTime]::UtcNow -ge $deadline)
+                if ($saved['candidate_undo_enabled'] -eq 'false') { throw 'Candidate Undo could not be re-enabled.' }
+                $script:checks++
+            }
+            Write-Output "PASS: $scheme candidate undo capability and persistence."
+            continue
+        }
         foreach ($id in @('CandidatePageSize', 'CandidateWrapLength', 'AltCodePreview', 'AltCodePreviewPageSize')) {
             Check-Enabled $window $id $true
         }

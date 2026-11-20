@@ -21,7 +21,8 @@ public:
 private: ULONG refs_{1}; ITfContext* context_; LONG start_,end_;
 };
 struct SelectionAssistantTestAccess {
-    static int run(ITfThreadMgr* manager, TfClientId client, ITfContext* context, TestTextStore* store) {
+    static int run(ITfThreadMgr* manager, TfClientId client, ITfContext* context, TestTextStore* store,
+                   const std::filesystem::path& config_path) {
         test_edit_foreground=store->window;
         auto* service=new TextService;
         service->thread_manager_=manager;manager->AddRef();service->client_id_=client;
@@ -29,6 +30,9 @@ struct SelectionAssistantTestAccess {
         service->message_window_=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
         int failures=0;
         const auto check=[&](bool ok,const char* label){if(!ok){std::cerr<<label<<'\n';++failures;}};
+        check(service->shortcut_config_store_.load(config_path).success, "isolated settings for the text service");
+        service->shortcut_config_initialized_=true;
+        service->next_shortcut_config_refresh_=GetTickCount64()+10'000;
         const auto select=[&](LONG start,LONG end){
             auto* session=new SelectSession(context,start,end); HRESULT result=E_FAIL;
             const auto hr=context->RequestEditSession(client,session,TF_ES_SYNC|TF_ES_READWRITE,&result);
@@ -190,6 +194,51 @@ struct SelectionAssistantTestAccess {
 
         check(SUCCEEDED(service->commit_raw_input(context)) && !service->candidate_undo_ && ctrl_z(),
               "raw letters are normal native Undo without candidate recovery");
+
+        service->shortcut_config_.candidate_immediate_commit_enabled=true;
+        service->next_shortcut_config_refresh_=GetTickCount64()+10'000;
+        check(store->application_edit(0,static_cast<LONG>(store->text.size()),L"",0), "seed renderer empty document");
+        check(select_candidate(L"nihao",L"你好",5) && service->candidate_undo_, "record renderer commit");
+        if (service->candidate_undo_) {
+            check(service->candidate_undo_->evidence.selection_proof_, "record a live-selection proof");
+            service->candidate_undo_->evidence.start_.Reset(); // saved range invalidated by renderer
+        }
+        check(ctrl_z() && service->candidate_undo_probe_until_, "live caret can verify a commit without a saved range");
+        check(store->application_edit(0,2,L"",0), "renderer applies native Undo");
+        const auto renderer_writes=store->writes;
+        store->defer_read_lock=true;
+        service->poll_candidate_undo();
+        check(service->candidate_undo_read_pending_ && service->input_buffer_.empty(),
+              "read-lock deferral must not cause speculative restoration");
+        store->defer_read_lock=false;
+        check(SUCCEEDED(store->grant_deferred_lock()) && service->input_buffer_==L"nihao" &&
+              !service->candidate_undo_ && store->writes==renderer_writes,
+              "async lock restores pinyin using the new selection without writing");
+
+        check(select_candidate(L"ni",L"你",2) && ctrl_z(), "start a second renderer probe");
+        check(store->application_edit(0,1,L"",0), "undo the second commit");
+        store->defer_read_lock=true;
+        service->poll_candidate_undo();
+        service->clear_candidate_undo(); // focus transition invalidates queued callback
+        store->defer_read_lock=false;
+        (void)store->grant_deferred_lock();
+        check(service->input_buffer_.empty() && !service->candidate_undo_read_pending_,
+              "late renderer callback cannot restore a cancelled probe");
+
+        check(select_candidate(L"ni",L"你",2) && service->candidate_undo_, "seed undo before turning compatibility off");
+        config::ConfigStore writer;
+        check(writer.load(config_path).success, "open isolated config for toggle");
+        auto updated=writer.snapshot();
+        updated.candidate_undo_enabled=false;
+        check(writer.save(updated).success, "save Candidate Undo disabled");
+        service->refresh_shortcut_config(true);
+        check(!service->shortcut_config_.candidate_undo_enabled && !service->candidate_undo_ &&
+              ctrl_z() && store->application_edit(0,1,L"",0), "hot reload discards an existing record only");
+        check(select_candidate(L"ni",L"你",2) && !service->candidate_undo_,
+              "disabled compatibility does not capture an undo record");
+        check(ctrl_z() && store->application_edit(0,1,L"",0), "disabled compatibility passes native Ctrl+Z through");
+        service->poll_candidate_undo();
+        check(service->input_buffer_.empty(), "disabled compatibility never reopens candidates");
         test_edit_foreground=nullptr;
         service->Release();
         return failures;
@@ -222,7 +271,7 @@ int wmain(int argc, wchar_t** argv) {
         activated=true;
         if(SUCCEEDED(manager->CreateDocumentMgr(&document))&&SUCCEEDED(document->CreateContext(client,0,static_cast<ITextStoreACP*>(store),&context,&cookie))&&SUCCEEDED(document->Push(context))){
             pushed=true;
-            if(SUCCEEDED(manager->SetFocus(document)))result=owo::tsf::SelectionAssistantTestAccess::run(manager,client,context,store);
+            if(SUCCEEDED(manager->SetFocus(document)))result=owo::tsf::SelectionAssistantTestAccess::run(manager,client,context,store,config);
         }
     }
     if(manager)manager->SetFocus(nullptr);if(pushed)document->Pop(TF_POPF_ALL);

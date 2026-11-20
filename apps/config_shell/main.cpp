@@ -137,6 +137,8 @@ bool apply(owo::config::AppConfig& config, const std::wstring_view field,
         config.candidate_immediate_commit_enabled = parsed;
     else if (field == L"focus_loss_commit_enabled")
         config.focus_loss_commit_enabled = parsed;
+    else if (field == L"candidate_undo_enabled")
+        config.candidate_undo_enabled = parsed;
     else if (field == L"alt_code_preview_enabled")
         config.alt_code_preview_enabled = parsed;
     else if (field == L"alt_code_preview_wheel_enabled")
@@ -394,7 +396,7 @@ int wmain(const int argc, wchar_t** argv) {
     if (command == L"set-all" &&
         (argc == 7 || argc == 13 || argc == 14 || argc == 15 || argc == 23 ||
          argc == 24 || argc == 27 || argc == 30 || argc == 32 || argc == 35 ||
-         argc == 36 || argc == 38 || argc == 39 || argc == 40 || argc == 44 || argc == 47 || argc == 48 || argc == 49 || argc == 50 || argc == 51 || argc == 52)) {
+         argc == 36 || argc == 38 || argc == 39 || argc == 40 || argc == 44 || argc == 47 || argc == 48 || argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53)) {
         owo::config::ConfigStore store;
         const auto loaded = store.load(path);
         if (!loaded.success) return 3;
@@ -456,7 +458,8 @@ int wmain(const int argc, wchar_t** argv) {
             (argc >= 49 && !apply(value, L"input_scheme_order", argv[48])) ||
             (argc >= 50 && !apply(value, L"input_scheme_picker_enabled", argv[49])) ||
             (argc >= 51 && !apply(value, L"candidate_selection_numpad", argv[50])) ||
-            (argc >= 52 && !apply(value, L"syntax_collocation_enabled", argv[51]))) {
+            (argc >= 52 && !apply(value, L"syntax_collocation_enabled", argv[51])) ||
+            (argc >= 53 && !apply(value, L"candidate_undo_enabled", argv[52]))) {
             std::cerr << "invalid configuration value type\n";
             return 4;
         }

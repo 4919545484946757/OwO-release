@@ -30,7 +30,7 @@ public sealed partial class MainPage
                 [PinyinPreviewLocationCard, CandidatePageSizeCard, CandidateWrapLengthCard], "CandidateDisplayLayout"),
             SettingsColumns(
                 SettingsSection("列表顺序", "控制词语与单字在一页中的位置。", [CandidatePartitionCard, CandidateSingleCharacterFirstCard], "CandidateOrderLayout"),
-                SettingsSection("确认与上屏", "控制分段选词和离开输入位置时的处理。", [CandidateImmediateCommitCard, FocusLossCommitCard], "CandidateCommitLayout")),
+                SettingsSection("确认与上屏", "控制上屏、撤销和离开输入位置时的处理。", [CandidateImmediateCommitCard, CandidateUndoCard, FocusLossCommitCard], "CandidateCommitLayout")),
             SettingsColumns(
                 SettingsSection("拼音与标点", "选择如何将符号带入当前输入。", [PinyinSymbolCompatibilityCard, ChinesePunctuationCard]),
                 SettingsSection("Alt 数字符号", "调整代码结果预览和浏览行为。", [AltCodePreviewCard, AltCodePreviewPageSizeCard, AltCodePreviewWheelCard])));

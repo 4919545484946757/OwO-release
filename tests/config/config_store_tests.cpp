@@ -52,6 +52,22 @@ int main(const int argc, char** argv) {
         encoded.replace(pos, std::string_view("syntax_collocation_enabled=true").size(), "syntax_collocation_enabled=invalid");
         if (owo::config::parse_config(encoded).ok) return 107;
     }
+    if (!migrated_preview.value.candidate_undo_enabled || !keypad_roundtrip.value.candidate_undo_enabled) return 108;
+    for (const bool use_syntax : {false, true}) {
+        auto disabled = keypad;
+        disabled.syntax_collocation_enabled = use_syntax;
+        disabled.candidate_undo_enabled = false;
+        auto encoded = owo::config::serialize_config(disabled);
+        const auto roundtrip = owo::config::parse_config(encoded);
+        if (!encoded.starts_with("schema_version=24\n") || !roundtrip.ok || roundtrip.value != disabled) return 109;
+        const auto pos = encoded.find("candidate_undo_enabled=false\n");
+        if (pos == std::string::npos) return 110;
+        auto missing = encoded;
+        missing.erase(pos, std::string_view("candidate_undo_enabled=false\n").size());
+        if (owo::config::parse_config(missing).ok) return 111;
+        encoded.replace(pos, std::string_view("candidate_undo_enabled=false").size(), "candidate_undo_enabled=invalid");
+        if (owo::config::parse_config(encoded).ok) return 112;
+    }
     preview.pinyin_preview_location = "unknown";
     if (owo::config::validate_config(preview).ok) return 73;
     auto single_first = owo::config::AppConfig{};

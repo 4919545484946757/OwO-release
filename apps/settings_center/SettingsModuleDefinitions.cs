@@ -18,7 +18,8 @@ internal static class SettingsModuleDefinitions
             F(nameof(SettingsSnapshot.CandidatePartitionEnabled), s => s.CandidatePartitionEnabled, (s, v) => s with { CandidatePartitionEnabled = v }, SettingsCapability.CandidatePartition),
             F(nameof(SettingsSnapshot.CandidateSingleCharacterFirstEnabled), s => s.CandidateSingleCharacterFirstEnabled, (s, v) => s with { CandidateSingleCharacterFirstEnabled = v }, SettingsCapability.SingleCharacterFirst),
             F(nameof(SettingsSnapshot.CandidateImmediateCommitEnabled), s => s.CandidateImmediateCommitEnabled, (s, v) => s with { CandidateImmediateCommitEnabled = v }, SettingsCapability.StagedCommit),
-            F(nameof(SettingsSnapshot.FocusLossCommitEnabled), s => s.FocusLossCommitEnabled, (s, v) => s with { FocusLossCommitEnabled = v }, SettingsCapability.FocusLossCommit)]),
+            F(nameof(SettingsSnapshot.FocusLossCommitEnabled), s => s.FocusLossCommitEnabled, (s, v) => s with { FocusLossCommitEnabled = v }, SettingsCapability.FocusLossCommit),
+            F(nameof(SettingsSnapshot.CandidateUndoEnabled), s => s.CandidateUndoEnabled, (s, v) => s with { CandidateUndoEnabled = v }, SettingsCapability.CandidateUndo)]),
         new("pinyin-symbols", "candidates", [
             F(nameof(SettingsSnapshot.PinyinSymbolCompatibilityEnabled), s => s.PinyinSymbolCompatibilityEnabled, (s, v) => s with { PinyinSymbolCompatibilityEnabled = v }, SettingsCapability.PinyinSymbols)]),
         new("punctuation", "punctuation", [

@@ -388,7 +388,7 @@ ConfigParseResult parse_config(const std::string_view utf8) {
                                (version >= 18 ? std::size(symbol_required) : 0) +
                                (version >= 19 ? 1 : 0) + (version >= 20 ? 1 : 0) +
                                (version >= 21 ? 1 : 0) + (version >= 22 ? 1 : 0) +
-                               (version >= 23 ? 1 : 0);
+                               (version >= 23 ? 1 : 0) + (version >= 24 ? 1 : 0);
     if (fields.size() != expected_size)
         return {false, {}, "configuration fields are missing or unknown"};
     for (const auto key : base_required)
@@ -444,6 +444,9 @@ ConfigParseResult parse_config(const std::string_view utf8) {
     if (version >= 23 && (!fields.contains("syntax_collocation_enabled") ||
         !parse_bool(fields["syntax_collocation_enabled"], value.syntax_collocation_enabled)))
         return {false, {}, "syntax_collocation_enabled is missing or invalid"};
+    if (version >= 24 && (!fields.contains("candidate_undo_enabled") ||
+        !parse_bool(fields["candidate_undo_enabled"], value.candidate_undo_enabled)))
+        return {false, {}, "candidate_undo_enabled is missing or invalid"};
     if (version >= 19) {
         if (!fields.contains("pinyin_preview_location"))
             return {false, {}, "pinyin_preview_location is missing"};
@@ -632,7 +635,7 @@ ConfigParseResult parse_config(const std::string_view utf8) {
 
 std::string serialize_config(const AppConfig& value) {
     if (!validate_config(value).ok) return {};
-    const auto version = value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :
+    const auto version = !value.candidate_undo_enabled ? 24U : value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :
         value.input_scheme_order.empty() && value.input_scheme_picker_enabled ? 19U : 21U;
     return "schema_version=" + std::to_string(version) +
            "\ninput_scheme=" + value.input_scheme +
@@ -640,7 +643,9 @@ std::string serialize_config(const AppConfig& value) {
                "\ninput_scheme_picker_enabled=" + (value.input_scheme_picker_enabled ? "true" : "false")) +
            (version >= 22 ? std::string("\ncandidate_selection_numpad=") +
                (value.candidate_selection_numpad ? "true" : "false") : "") +
-           (version >= 23 ? "\nsyntax_collocation_enabled=true" : "") +
+           (version >= 23 ? std::string("\nsyntax_collocation_enabled=") +
+               (value.syntax_collocation_enabled ? "true" : "false") : "") +
+           (version >= 24 ? "\ncandidate_undo_enabled=false" : "") +
            "\ncandidate_page_size=" + std::to_string(value.candidate_page_size) +
            "\ncandidate_wrap_length=" + std::to_string(value.candidate_wrap_length) +
            "\npinyin_preview_location=" + value.pinyin_preview_location +

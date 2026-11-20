@@ -102,7 +102,7 @@ constexpr UINT_PTR kCandidateWindowOrderTimer = 0x4f58;
 constexpr UINT_PTR kCandidateUndoTimer = 0x4f59;
 constexpr UINT kCandidateUndoLifetimeMs = 10'000;
 constexpr UINT kCandidateUndoProbeMs = 20;
-constexpr UINT kCandidateUndoWaitMs = 400;
+constexpr UINT kCandidateUndoWaitMs = 800;
 constexpr UINT_PTR kSchemePickerTimer = 0x4f59;
 constexpr UINT kPluginCommitReady = WM_APP + 6;
 constexpr UINT kInlinePreeditChanged = WM_APP + 7;
@@ -632,7 +632,7 @@ public:
             if (FAILED(result) || !selection.range) return FAILED(result) ? result : E_FAIL;
         }
         if (capture_undo_) undo_ = CandidateUndoEvidence::capture(
-            selection.range, cookie, text_, resolution, composition_ != nullptr);
+            context_, selection.range, cookie, text_, resolution, composition_ != nullptr);
         result = selection.range->SetText(cookie, 0, text_.data(),
                                           static_cast<LONG>(text_.size()));
         const bool written = SUCCEEDED(result);
@@ -640,10 +640,10 @@ public:
         if (SUCCEEDED(result)) {
             selection.range->Collapse(cookie, TF_ANCHOR_END);
             const auto caret_result = context_->SetSelection(cookie, 1, &selection);
-            if (undo_) {
-                if (SUCCEEDED(caret_result)) undo_->finish(context_, cookie);
-                else undo_.reset();
-            }
+            // Some stores update selection after the write, even when our
+            // explicit SetSelection is not accepted. A later keypress still
+            // has to prove the exact committed span and live caret position.
+            if (undo_) undo_->finish(context_, cookie);
             if (SUCCEEDED(caret_result) && capture_end_) {
                 BOOL empty = FALSE;
                 if (FAILED(selection.range->Clone(&committed_end_)) || !committed_end_ ||
@@ -1357,8 +1357,8 @@ bool TextService::should_eat_key(const WPARAM key) const noexcept {
 
 HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnTestKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
-    if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     refresh_shortcut_config();
+    if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     if (!scheme_keyboard_hook_ && (is_control_key(key) || key == VK_SPACE)) sync_scheme_keyboard_hook();
     if (key == VK_SPACE) activation_trace("SCHEME_SPACE_TSF_TEST", scheme_picker_shortcut(key) ? S_OK : S_FALSE, context);
     if (key == VK_SPACE && (key_down(VK_LWIN) || key_down(VK_RWIN))) {
@@ -1379,7 +1379,6 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags
 
 HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
-    if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     struct InputTimingReset {
         std::uint64_t& value; std::uint64_t previous;
         ~InputTimingReset() { value = previous; }
@@ -1387,6 +1386,7 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
     diagnostic_input_started_us_ = diagnostics::CandidateTiming::instance().active()
         ? diagnostics::timing_now_us() : 0;
     refresh_shortcut_config();
+    if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     if (!scheme_keyboard_hook_ && (is_control_key(key) || key == VK_SPACE)) sync_scheme_keyboard_hook();
     if (key == VK_SPACE && (key_down(VK_LWIN) || key_down(VK_RWIN))) {
         cancel_scheme_picker(); *eaten = FALSE; return S_OK;
@@ -4242,6 +4242,10 @@ void TextService::refresh_shortcut_config(const bool force) {
         const bool configured_punctuation = shortcut_config_.chinese_punctuation_enabled;
         const auto configured_scheme = shortcut_config_.input_scheme;
         shortcut_config_ = shortcut_config_store_.snapshot();
+        if (!shortcut_config_.candidate_undo_enabled) {
+            if (candidate_undo_) clear_candidate_undo();
+            if (undo_preview_in_window_) clear_composition();
+        }
         const bool legacy = shortcut_config_.input_scheme_order.empty();
         if (legacy) shortcut_config_.input_scheme_order = config::legacy_input_scheme_order(shortcut_config_.input_scheme);
         const auto& order = shortcut_config_.input_scheme_order;
@@ -6039,7 +6043,8 @@ void TextService::reset_learning_chain() {
 }
 
 std::optional<TextService::PinyinUndoInput> TextService::collect_candidate_undo_input() const {
-    if (shortcut_config_.input_scheme != "full_pinyin" || is_agent_mode()) return {};
+    if (!shortcut_config_.candidate_undo_enabled ||
+        shortcut_config_.input_scheme != "full_pinyin" || is_agent_mode()) return {};
     PinyinUndoInput result;
     for (const auto& fragment : staged_candidates_) {
         for (const auto offset : fragment.manual_breaks)
@@ -6055,13 +6060,16 @@ std::optional<TextService::PinyinUndoInput> TextService::collect_candidate_undo_
 void TextService::clear_candidate_undo() noexcept {
     if (candidate_undo_ && message_window_) KillTimer(message_window_, kCandidateUndoTimer);
     candidate_undo_probe_until_ = 0;
+    ++candidate_undo_ticket_;
+    candidate_undo_read_pending_ = false;
     candidate_undo_.reset();
 }
 
 void TextService::remember_candidate_undo(ITfContext* context, std::optional<PinyinUndoInput> pinyin,
                                           std::optional<CandidateUndoEvidence> evidence) {
     clear_candidate_undo();
-    if (!pinyin || !evidence || !message_window_ || !plugin_context_is_current(context)) return;
+    if (!shortcut_config_.candidate_undo_enabled || !pinyin || !evidence ||
+        !message_window_ || !plugin_context_is_current(context)) return;
     candidate_undo_ = CandidateUndoRecord{
         Microsoft::WRL::ComPtr<ITfContext>(context), std::move(*pinyin), std::move(*evidence),
         GetTickCount64() + kCandidateUndoLifetimeMs, context_generation_};
@@ -6069,7 +6077,7 @@ void TextService::remember_candidate_undo(ITfContext* context, std::optional<Pin
         clear_candidate_undo();
 }
 
-bool TextService::candidate_undo_matches(bool undone) {
+bool TextService::candidate_undo_matches_committed() {
     if (!candidate_undo_ || candidate_undo_->generation != context_generation_) return false;
     const auto context = candidate_undo_->context;
     if (!plugin_context_is_current(context.Get())) return false;
@@ -6077,7 +6085,7 @@ bool TextService::candidate_undo_matches(bool undone) {
     const auto expires = candidate_undo_->expires;
     const auto generation = candidate_undo_->generation;
     auto* edit = new (std::nothrow) SchemeEditSession(context.Get(), [&](TfEditCookie cookie) {
-        return evidence.matches_document(context.Get(), cookie, undone) ? S_OK : S_FALSE;
+        return evidence.matches_document(context.Get(), cookie, false) ? S_OK : S_FALSE;
     });
     if (!edit) return false;
     HRESULT result = E_FAIL;
@@ -6092,6 +6100,7 @@ bool TextService::observe_candidate_undo_key(ITfContext* context, WPARAM key, LP
     const bool control = key_down(VK_CONTROL) && !key_down(VK_MENU) && !key_down(VK_LWIN) && !key_down(VK_RWIN);
     const bool shift = key_down(VK_SHIFT);
     const bool undo = control && !shift && key == 'Z';
+    if (!shortcut_config_.candidate_undo_enabled) return undo;
     if (undo_preview_in_window_ && control && ((shift && key == 'Z') || (!shift && key == 'Y'))) {
         clear_composition(); // Native Redo must not leave the old candidate UI active.
         return true;
@@ -6114,7 +6123,7 @@ bool TextService::observe_candidate_undo_key(ITfContext* context, WPARAM key, LP
         clear_candidate_undo();
         return true;
     }
-    if (!candidate_undo_probe_until_ && candidate_undo_matches(false)) {
+    if (!candidate_undo_probe_until_ && candidate_undo_matches_committed()) {
         candidate_undo_probe_until_ = std::min<std::uint64_t>(candidate_undo_->expires, now + kCandidateUndoWaitMs);
         if (!SetTimer(message_window_, kCandidateUndoTimer, kCandidateUndoProbeMs, nullptr))
             clear_candidate_undo();
@@ -6126,6 +6135,8 @@ bool TextService::observe_candidate_undo_key(ITfContext* context, WPARAM key, LP
 
 void TextService::poll_candidate_undo() {
     if (!candidate_undo_) return;
+    refresh_shortcut_config();
+    if (!candidate_undo_) return;
     const auto now = GetTickCount64();
     if (now >= candidate_undo_->expires ||
         (candidate_undo_probe_until_ && (now >= candidate_undo_probe_until_ ||
@@ -6134,7 +6145,35 @@ void TextService::poll_candidate_undo() {
         clear_candidate_undo();
         return;
     }
-    if (!candidate_undo_probe_until_ || !candidate_undo_matches(true)) return;
+    if (!candidate_undo_probe_until_ || candidate_undo_read_pending_) return;
+    const auto context = candidate_undo_->context;
+    const auto ticket = candidate_undo_ticket_;
+    candidate_undo_read_pending_ = true;
+    auto* edit = new (std::nothrow) SchemeEditSession(context.Get(), [this, context, ticket](TfEditCookie cookie) {
+        if (ticket != candidate_undo_ticket_ || !candidate_undo_ ||
+            !shortcut_config_.candidate_undo_enabled || GetTickCount64() >= candidate_undo_probe_until_ ||
+            (inline_preedit_ && inline_preedit_->active()) ||
+            candidate_undo_->generation != context_generation_ || !plugin_context_is_current(context.Get()))
+            return E_ABORT;
+        // Some renderer-backed editors grant their text-store read lock
+        // asynchronously. Revalidate against that lock, not a cached read.
+        const auto evidence = candidate_undo_->evidence;
+        if (!evidence.matches_document(context.Get(), cookie, true) ||
+            ticket != candidate_undo_ticket_ || !candidate_undo_ ||
+            candidate_undo_->generation != context_generation_ ||
+            GetTickCount64() >= candidate_undo_probe_until_) return S_FALSE;
+        restore_candidate_undo();
+        return S_OK;
+    }, static_cast<ITfTextInputProcessorEx*>(this), [this, ticket] {
+        if (ticket == candidate_undo_ticket_) candidate_undo_read_pending_ = false;
+    });
+    if (!edit) { candidate_undo_read_pending_ = false; return; }
+    HRESULT result = E_FAIL;
+    context->RequestEditSession(client_id_, edit, TF_ES_ASYNCDONTCARE | TF_ES_READ, &result);
+    edit->Release();
+}
+
+void TextService::restore_candidate_undo() {
     auto restored = std::move(*candidate_undo_);
     clear_candidate_undo();
     clear_composition();

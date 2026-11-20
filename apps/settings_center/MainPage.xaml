@@ -281,6 +281,19 @@
                                         <ToggleSwitch x:Name="CandidateImmediateCommit" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center"/>
                                     </Grid>
                                 </Border>
+                                <Border x:Name="CandidateUndoCard" Style="{StaticResource SettingsCardStyle}">
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3">
+                                            <TextBlock Text="Ctrl+Z 撤销后重新选词" Style="{StaticResource SettingTitleStyle}"/>
+                                            <TextBlock Text="应用撤销最近一次全拼上屏后，恢复原拼音和候选。记录仅保留 10 秒。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="CandidateUndo" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
                                 <Border x:Name="FocusLossCommitCard" Style="{StaticResource SettingsCardStyle}">
                                     <Grid ColumnSpacing="16">
                                         <Grid.ColumnDefinitions>
