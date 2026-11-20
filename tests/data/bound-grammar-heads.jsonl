@@ -1,0 +1,10 @@
+{"input":"yixiangsiguige","expected":["以相似规格"]}
+{"input":"yi'xiang'si'gui'ge","expected":["以相似规格"],"segmentation":"yi'xiang'si'gui'ge"}
+{"input":"yixiangsideguige","expected":["以相似的规格"]}
+{"input":"yibutongdefangfa","expected":["以不同的方法"]}
+{"input":"weishengcheng","expected":["未生成"]}
+{"input":"wei'sheng'cheng","expected":["未生成"],"segmentation":"wei'sheng'cheng"}
+{"input":"weishengchengbaogao","expected":["未生成报告"]}
+{"input":"weibaocun","expected":["未保存"]}
+{"input":"weishengjian","expected":["卫生间"]}
+{"input":"yihuojiaoyi","expected":["易货交易"]}

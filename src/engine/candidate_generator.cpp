@@ -924,6 +924,93 @@ std::optional<Candidate> mixed_particle_alternative(
     return best;
 }
 
+// Keep one exact reading backed by a common bound head and intact words.
+// Corpus frequency alone undervalues the independent head, while a dictionary
+// homophone spanning it can prevent the composition from reaching the UI.
+std::optional<Candidate> bound_head_alternative(
+    const ParseResult& parsed, const ParsePath& path, RequestLexiconCache& cache) {
+    using namespace syntax_collocations;
+    constexpr std::size_t kMaximumWordLength = 4;
+    const auto count = path.syllables.size();
+    if (count < 3 || count > 2 * kMaximumWordLength + 2 ||
+        path.syllables.back().end != parsed.normalized_input.size()) return {};
+
+    const auto& first = path.syllables.front().text;
+    // This table describes grammar, not full inputs or expected phrases.
+    // Restrict it to productive unambiguous frames rather than rescuing every
+    // homophone followed by a common word.
+    const bool negative = first == "wei";
+    if (!negative && first != "yi") return {};
+    const std::string_view head = negative ? "未" : "以";
+    std::vector<std::string_view> reading;
+    for (const auto& syllable : path.syllables) reading.push_back(syllable.text);
+    const std::span<const std::string_view> span(reading);
+    const auto& head_entries = cache.lookup(span.first(1));
+    const auto head_entry = std::find_if(head_entries.begin(), head_entries.end(),
+        [&](const auto& entry) { return entry.text == head; });
+    if (head_entry == head_entries.end()) return {};
+    const auto head_score = candidate_unigram_score(head_entry->frequency);
+
+    const auto dominant_word = [&](std::size_t begin, std::size_t end, Role role)
+        -> std::optional<LexiconTextEntry> {
+        const auto length = end - begin;
+        if (length < 2 || length > kMaximumWordLength) return {};
+        const auto& entries = cache.lookup(span.subspan(begin, length));
+        const auto best = std::max_element(entries.begin(), entries.end(),
+            [](const auto& left, const auto& right) { return left.frequency < right.frequency; });
+        if (best == entries.end() || best->frequency == 0 || best->text.size() != length * 3 ||
+            utf8_character_count(best->text) != length) return {};
+        const auto roles = atomic_role(best->text);
+        if (!has(roles, role) || (role == Role::verb && has(roles, Role::nominal))) return {};
+        return *best;
+    };
+    std::optional<Candidate> best;
+    const auto consider = [&](const LexiconTextEntry& modifier, std::size_t modifier_length,
+                              const std::optional<LexiconTextEntry>& object, std::size_t object_length,
+                              const std::optional<std::int64_t> link = {}) {
+        std::string text(head);
+        text += modifier.text;
+        auto score = head_score + candidate_unigram_score(modifier.frequency) - kAdditionalSegmentPenalty;
+        std::vector<std::size_t> lengths{1, modifier_length};
+        if (link) {
+            text += "的";
+            lengths.push_back(1);
+            score += *link - kAdditionalSegmentPenalty;
+        }
+        if (object) {
+            text += object->text;
+            lengths.push_back(object_length);
+            score += candidate_unigram_score(object->frequency) - kAdditionalSegmentPenalty;
+        }
+        if (best && score <= best->score) return;
+        Candidate candidate{std::move(text), own_syllables(reading), score, InputMatchKind::exact,
+            source_segments(parsed, path), parsed.normalized_input.size(), lengths.size()};
+        candidate.segment_lengths = std::move(lengths);
+        best = std::move(candidate);
+    };
+    // 未 + V, or 未 + V + O. 以 + Adj + (的) + N. Every content
+    // word must be the dominant entry for its exact syllables in this lexicon.
+    if (negative) {
+        if (const auto verb = dominant_word(1, count, Role::verb))
+            consider(*verb, count - 1, {}, 0);
+    }
+    for (std::size_t split = 3; split <= 1 + kMaximumWordLength && split + 2 <= count; ++split) {
+        const auto modifier = dominant_word(1, split, negative ? Role::verb : Role::adjective);
+        if (!modifier) continue;
+        if (const auto object = dominant_word(split, count, Role::nominal))
+            consider(*modifier, split - 1, object, count - split);
+        if (negative || split + 3 > count || reading[split] != "de") continue;
+        const auto& entries = cache.lookup(span.subspan(split, 1));
+        const auto link = std::find_if(entries.begin(), entries.end(),
+            [](const auto& entry) { return entry.text == "的"; });
+        if (link == entries.end()) continue;
+        const auto link_score = candidate_unigram_score(link->frequency);
+        if (const auto object = dominant_word(split + 1, count, Role::nominal))
+            consider(*modifier, split - 1, object, count - split - 1, link_score);
+    }
+    return best;
+}
+
 }  // namespace
 
 std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
@@ -2999,6 +3086,22 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
     const bool multiword_input = !pure_initial_sequence && !full.empty() &&
                                  full.front().syllables.size() >= 3;
     if (multiword_input) {
+        auto bound_head = preferred_exact_path && !zero_lattice &&
+                full.front().match_kind == InputMatchKind::exact
+            ? bound_head_alternative(parsed, *preferred_exact_path, lookup_cache)
+            : std::nullopt;
+        if (bound_head) {
+            // Reuse an existing candidate's score (including user evidence)
+            // when the beam already produced this exact reading.
+            const auto existing = std::find_if(full.begin(), full.end(), [&](const auto& candidate) {
+                return candidate.text == bound_head->text && candidate.source_segments == bound_head->source_segments &&
+                       candidate.match_kind == InputMatchKind::exact && candidate.consumed_input_bytes == full_input_bytes;
+            });
+            if (existing != full.end()) *bound_head = *existing;
+            else apply_cross_boundary_coherence(*bound_head);
+            bound_head->validated_bound_head = true;
+            bound_head->qualified_sentence_reading = true;
+        }
         // Long input is not evidence that an arbitrary second composition is
         // useful. Apply the same quality gate after selecting long alternatives.
         std::size_t sentence_count = 1;
@@ -3068,6 +3171,33 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
             // two-item long-candidate budget. The current leading result stays.
             if (ordered.size() == 2) ordered.back() = std::move(*retained_user_word);
             else ordered.push_back(std::move(*retained_user_word));
+        }
+
+        if (bound_head) {
+            const auto already_visible = std::find_if(ordered.begin(), ordered.end(), [&](const auto& candidate) {
+                return candidate.text == bound_head->text &&
+                    candidate.source_segments == bound_head->source_segments;
+            });
+            const auto& first = ordered.front();
+            const auto same_body = first.source_segments == bound_head->source_segments &&
+                std::string_view(first.text).substr(utf8_first_character(first.text).size()) ==
+                std::string_view(bound_head->text).substr(utf8_first_character(bound_head->text).size());
+            // Correct a standalone head homophone in an otherwise identical
+            // sentence, but don't demote a real whole word or a learned entry.
+            if (already_visible != ordered.end()) {
+                if (already_visible->segment_count > 1) {
+                    already_visible->validated_bound_head = true;
+                    already_visible->qualified_sentence_reading = true;
+                }
+            } else if (same_body && first.segment_count > 1 &&
+                !first.segment_lengths.empty() && first.segment_lengths.front() == 1 &&
+                !first.user_lexicon) {
+                ordered.front() = std::move(*bound_head);
+            } else if (ordered.size() == 1) {
+                ordered.push_back(std::move(*bound_head));
+            } else if (ordered[1].segment_count > 1 && !ordered[1].user_lexicon) {
+                ordered[1] = std::move(*bound_head);
+            }
         }
 
         std::unordered_map<std::string, std::size_t> visible_readings;

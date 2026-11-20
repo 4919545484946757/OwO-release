@@ -167,12 +167,26 @@ static void merge_scoring_band(std::vector<Candidate> &candidates,
         slots.push_back(index);
         joint.push_back(std::move(value));
     }
-    std::stable_sort(joint.begin(), joint.end(), [full_input_bytes](const auto &left, const auto &right) {
+    const bool has_bound_head = std::any_of(joint.begin(), joint.end(),
+        [](const auto& candidate) { return candidate.validated_bound_head; });
+    const auto bound_head_tier = [full_input_bytes](const Candidate& candidate) {
+        if (candidate.consumed_input_bytes == full_input_bytes &&
+            candidate.match_kind == InputMatchKind::exact && candidate.segment_count == 1 &&
+            !candidate.provisional_user_word && characters(candidate.text) == candidate.syllables.size())
+            return 2;
+        return candidate.validated_bound_head ? 1 : 0;
+    };
+    std::stable_sort(joint.begin(), joint.end(), [full_input_bytes, has_bound_head, &bound_head_tier](
+            const auto &left, const auto &right) {
         const bool left_full = left.consumed_input_bytes == full_input_bytes;
         const bool right_full = right.consumed_input_bytes == full_input_bytes;
         if (left_full != right_full) return left_full;
         if (left.user_preferred() != right.user_preferred())
             return left.user_preferred();
+        // A validated grammar attachment is stronger evidence than an
+        // unqualified generated chain, but not a reason to bury a real word.
+        if (has_bound_head && bound_head_tier(left) != bound_head_tier(right))
+            return bound_head_tier(left) > bound_head_tier(right);
         // Scores already include matching, lexical, coherence and user/context
         // evidence. Do not add another source-dependent word/sentence bonus.
         if (left.score != right.score)

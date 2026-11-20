@@ -1438,6 +1438,44 @@ int main() {
         return item.text == "怎么选" && item.consumed_input_bytes == 6 &&
             item.source_segments == std::vector<std::string>{"z", "m", "xuan"};
     })) return fail("dictionary-backed leading initials did not preserve a non-particle exact tail");
+    const owo::engine::MemoryLexicon bound_head_lexicon({
+        {{"yi"},"一",9000000}, {{"yi"},"以",120000}, {{"wei"},"为",9000000},
+        {{"wei"},"未",120000}, {{"de"},"的",9000000},
+        {{"xiang","si"},"相似",300000}, {{"gui","ge"},"规格",400000},
+        {{"bu","tong"},"不同",600000}, {{"fang","fa"},"方法",900000},
+        {{"sheng","cheng"},"生成",400000}, {{"bao","cun"},"保存",710000},
+        {{"wei","sheng","cheng"},"卫生城",200000},
+        {{"bao","gao"},"报告",500000}, {{"wei","sheng","jian"},"卫生间",400000}});
+    const owo::engine::CandidateGenerator bound_head_generator(bound_head_lexicon);
+    for (const bool correction : {false, true})
+        for (const auto partition : {0U, 5U, 7U, 9U})
+            for (const auto& [input, expected] : {
+                std::pair{"yixiangsiguige", "以相似规格"}, std::pair{"yi'xiang'si'gui'ge", "以相似规格"},
+                std::pair{"yibutongdefangfa", "以不同的方法"}, std::pair{"weishengcheng", "未生成"},
+                std::pair{"wei'sheng'cheng", "未生成"}, std::pair{"weibaocunbaogao", "未保存报告"}}) {
+                const auto parsed = schema.parse(input, 32, correction);
+                const auto values = bound_head_generator.generate(parsed, 18, false, {}, nullptr, {},
+                    false, partition);
+                const auto found = std::find_if(values.begin(), values.begin() + std::min<std::size_t>(
+                    values.size(), 5), [&](const auto& item) {
+                        return item.text == expected && !item.model_only && item.segment_count >= 2 &&
+                            item.match_kind == owo::engine::InputMatchKind::exact &&
+                            item.consumed_input_bytes == std::string_view(input).size();
+                    });
+                if (found == values.begin() + std::min<std::size_t>(values.size(), 5)) {
+                    std::cerr << input << ", correction=" << correction << ", partition=" << partition << '\n';
+                    return fail("bound grammar head lost an exact dictionary-backed candidate");
+                }
+                if ((std::string_view(input) == "weishengcheng") &&
+                    std::none_of(values.begin(), values.end(), [](const auto& value) { return value.text == "卫生城"; }))
+                    return fail("the grammar reserve displaced a valid dictionary homophone");
+            }
+    const auto nominal_control = bound_head_generator.generate(schema.parse("weibaogao"), 18);
+    if (std::any_of(nominal_control.begin(), nominal_control.end(),
+            [](const auto& item) { return item.text == "未报告"; }) && !nominal_control.empty() &&
+        nominal_control.front().text == "未报告")
+        return fail("a nominal or ambiguous word triggered the negative verb preference");
+
     const auto cancelled_generation = word_priority_generator.generate(
         schema.parse("shi"), 32, false, {}, nullptr, [] { return true; });
     if (!cancelled_generation.empty())

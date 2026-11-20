@@ -45,6 +45,9 @@ struct Candidate {
     std::uint8_t attached_aspect{};
     std::uint8_t attached_disposal{};
     std::uint8_t attached_result{};
+    // Exact, dictionary-backed grammatical composition kept in the ordinary
+    // sentence reserve; this is not a dictionary entry or a learned word.
+    bool validated_bound_head{};
     [[nodiscard]] bool user_preferred() const noexcept {
         return user_lexicon && !provisional_user_word;
     }

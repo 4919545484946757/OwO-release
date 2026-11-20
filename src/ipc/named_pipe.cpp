@@ -2690,6 +2690,9 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                                 (joint_reference == nullptr || candidate.score > joint_reference->score))
                                 joint_reference = &candidate;
                         }
+                        const bool has_validated_bound_head = std::any_of(candidates.begin(),
+                            candidates.begin() + static_cast<std::ptrdiff_t>(visible_candidate_count),
+                            [](const auto& candidate) { return candidate.validated_bound_head; });
                         for (const auto& candidate : candidates) {
                             model_candidate_pool.push_back(candidate.text);
                             model_candidate_joint_partition.push_back(candidate.joint_phrase_partition);
@@ -2742,6 +2745,14 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                                 model_candidate_confidence.back() = std::max(model_candidate_confidence.back(),
                                     static_cast<std::uint64_t>((joint_reference->score - candidate.score) /
                                         kModelLexicalConfidenceBand));
+                            // A rank-only model may compare this frame with
+                            // real whole words, but hidden homophone chains
+                            // must not take away its verified sentence slot.
+                            if (has_validated_bound_head && !candidate.user_preferred() &&
+                                model_candidate_generated_sentence.back()) {
+                                if (candidate.validated_bound_head) model_candidate_confidence.back() = 0;
+                                else ++model_candidate_confidence.back();
+                            }
                         }
                         // Reserve bounded model slots for hidden alternatives even
                         // when expanded mode already has 256 visible entries.

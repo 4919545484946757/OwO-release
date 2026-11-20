@@ -67,6 +67,20 @@ int main() {
     auto unqualified = word("低质分割句子", 10, 100, 3);
     unqualified.source_segments = {"x", "i", "a", "n", "jie", "dao"};
     if (sentence_candidate_limit(std::vector<Candidate>{reading_a, reading_a, reading_b, unqualified}, 10) != 4) return 18;
+    auto validated = reading_b;
+    validated.validated_bound_head = true;
+    auto competing = reading_a;
+    competing.score = 5000;
+    auto dictionary_homophone = word("先街道", 10, 5);
+    dictionary_homophone.source_segments = reading_b.source_segments;
+    for (const bool combined : {false, true}) {
+        std::vector<Candidate> ranked{competing, validated, dictionary_homophone};
+        if (combined) merge_similar_length_partitions(ranked, 10);
+        else rank_full_input_segmentations(ranked, 10);
+        if (ranked[0].text != dictionary_homophone.text || ranked[1].text != validated.text ||
+            ranked[2].text != competing.text || !ranked[1].validated_bound_head ||
+            ranked[1].partition_slot != CandidatePartitionSlot::sentence) return 32;
+    }
     std::vector<std::string> ranked_sources{"甲句一", "甲句二", "甲句三", "乙句一", "乙句二", "乙句三"};
     std::vector<std::uint64_t> ranked_consumed(6, 10);
     const auto source_candidates = ranked_sources;
