@@ -1,11 +1,14 @@
 #pragma once
 #include "owo/engine/sentence_quality.h"
 #include "owo/engine/sentence_reading_order.h"
+#include "owo/engine/candidate_generator.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,31 +25,63 @@ namespace owo::ipc {
 
 // Conservative rerank for an experimental syntax backend. Never run a
 // hidden-candidate recall or reapply sentence quotas on an existing page.
-inline void apply_visible_sentence_swap(const std::vector<std::string>& model_order,
+enum class SyntaxBoundaryPair : std::uint8_t { unchanged, allowed, blocked };
+inline std::optional<std::size_t> apply_visible_sentence_swap(const std::vector<std::string>& model_order,
         std::vector<std::string>& visible, const std::vector<std::uint64_t>& consumed,
         const std::vector<std::uint64_t>& groups, const std::vector<bool>& sentences,
         const std::vector<std::uint64_t>& confidence, const std::size_t input_bytes,
-        const std::vector<std::string>& context_preferred, const std::vector<std::string>& learned) {
+        const std::vector<std::string>& context_preferred, const std::vector<std::string>& learned,
+        const std::span<const SyntaxBoundaryPair> cross_reading_slots = {}) {
     if (input_bytes == 0 || consumed.size() != visible.size() || sentences.size() < visible.size() ||
-        confidence.size() < visible.size() || (!groups.empty() && groups.size() != visible.size())) return;
+        confidence.size() < visible.size() || (!groups.empty() && groups.size() != visible.size())) return {};
     const auto protected_text = [&](const std::string& candidate) {
         return std::find(context_preferred.begin(), context_preferred.end(), candidate) != context_preferred.end() ||
             std::find(learned.begin(), learned.end(), candidate) != learned.end();
     };
     for (std::size_t right = 1; right < visible.size(); ++right) {
         const auto left = right - 1;
+        const auto boundary = right < cross_reading_slots.size() ? cross_reading_slots[right]
+                                                               : SyntaxBoundaryPair::unchanged;
         if (!sentences[left] || !sentences[right] || consumed[left] != input_bytes ||
             consumed[right] != input_bytes || confidence[left] != confidence[right] ||
             (!groups.empty() && groups[left] != groups[right]) ||
-            utf8_character_count(visible[left]) != utf8_character_count(visible[right]) ||
+            boundary == SyntaxBoundaryPair::blocked ||
+            (utf8_character_count(visible[left]) != utf8_character_count(visible[right]) &&
+             boundary != SyntaxBoundaryPair::allowed) ||
             protected_text(visible[left]) || protected_text(visible[right])) continue;
         const auto earlier = std::find(model_order.begin(), model_order.end(), visible[right]);
         const auto later = std::find(model_order.begin(), model_order.end(), visible[left]);
         if (later != model_order.end() && earlier < later) {
             std::swap(visible[left], visible[right]);
-            break;
+            return left;
         }
     }
+    return {};
+}
+
+inline bool syntax_can_compare_boundaries(const engine::Candidate& left, const engine::Candidate& right,
+                                          std::string_view source) {
+    if (source.empty() || source.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != source.npos ||
+        (std::max)(left.syllables.size(), right.syllables.size()) -
+            (std::min)(left.syllables.size(), right.syllables.size()) > 1 ||
+        left.source_segments == right.source_segments) return false;
+    const auto exact = [source](const engine::Candidate& value) {
+        if (value.user_preferred() || value.model_only || value.segment_count < 2 ||
+            value.match_kind != engine::InputMatchKind::exact || !value.qualified_sentence_reading ||
+            value.consumed_input_bytes != source.size() || value.source_segments != value.syllables ||
+            value.syllables.size() < 3 || value.syllables.size() > 24 ||
+            utf8_character_count(value.text) != value.syllables.size()) return false;
+        auto remaining = source;
+        for (const auto& segment : value.source_segments) {
+            if (segment.empty() || segment.size() > 6 || !remaining.starts_with(segment)) return false;
+            remaining.remove_prefix(segment.size());
+        }
+        return remaining.empty();
+    };
+    // Comparable lexical quality is required before syntax can break a tie.
+    constexpr std::int64_t kScoreGap = 16'000;
+    return exact(left) && exact(right) && left.score + kScoreGap >= right.score &&
+        right.score + kScoreGap >= left.score;
 }
 
 // Model ranking is authoritative inside one structural/confidence tier.

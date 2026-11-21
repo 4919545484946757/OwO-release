@@ -39,6 +39,11 @@ int main(int argc, char** argv) {
         const auto ranked = worker.backend->rank(request, {});
         if (ranked.status != ModelStatus::success ||
             ranked.candidates != std::vector<std::string>{"中国大陆的事", "中", "中国大路的事"}) return 5;
+        auto mixed = request;
+        mixed.candidates.front() = "中国大路上的事";
+        const auto mixed_ranked = worker.backend->rank(mixed, {});
+        if (mixed_ranked.status != ModelStatus::success ||
+            mixed_ranked.candidates != std::vector<std::string>{"中国大陆的事", "中", "中国大路上的事"}) return 10;
         auto slow = request;
         slow.candidates.front() = "超时测测试试";
         slow.timeout = 20ms;

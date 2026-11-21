@@ -448,6 +448,7 @@ class InputSession {
             reply.final.candidates = std::move(result.candidates);
             reply.final.candidate_consumed = std::move(result.candidate_consumed);
             reply.final.candidate_groups = std::move(result.candidate_groups);
+            if (!result.syllables.empty()) reply.final.syllables = std::move(result.syllables);
             reply.final.model_pending = false; reply.model_applied = true;
         }
         if (reply.final.model_pending) reply.model_failed = true;

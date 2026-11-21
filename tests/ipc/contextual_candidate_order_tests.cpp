@@ -22,6 +22,39 @@ int main() {
         ordered, {16, 16, 7}, {0, 0, 1}, {true, true, false}, {0, 0, 0}, 16, {}, {});
     if (ordered != std::vector<std::string>{"学生正在参加", "学生证在参加", "学生"}) return 53;
 
+    using owo::engine::Candidate;
+    using owo::engine::InputMatchKind;
+    using owo::ipc::SyntaxBoundaryPair;
+    const std::string input = "tingbujiannideshengyin";
+    const std::vector<std::string> compact{"ting","bu","jian","ni","de","sheng","yin"};
+    const std::vector<std::string> expanded{"ting","bu","ji","an","ni","de","sheng","yin"};
+    Candidate longer{"听不及按你的声音", expanded, 26'000, InputMatchKind::exact, expanded, input.size(), 3};
+    Candidate shorter{"听不见你的声音", compact, 24'000, InputMatchKind::exact, compact, input.size(), 2};
+    longer.qualified_sentence_reading = shorter.qualified_sentence_reading = true;
+    const auto allowed = owo::ipc::syntax_can_compare_boundaries(longer, shorter, input);
+    if (!allowed || owo::ipc::syntax_can_compare_boundaries(longer, shorter, "tingbu'jiannideshengyin")) return 54;
+    auto weak = shorter;
+    weak.score = 1;
+    if (owo::ipc::syntax_can_compare_boundaries(longer, weak, input)) return 55;
+    weak = shorter;
+    weak.match_kind = InputMatchKind::incomplete_completion;
+    if (owo::ipc::syntax_can_compare_boundaries(longer, weak, input)) return 56;
+    weak = shorter;
+    weak.source_segments[2] = "jiang";
+    if (owo::ipc::syntax_can_compare_boundaries(longer, weak, input)) return 57;
+    ordered = {longer.text, shorter.text, "听"};
+    const std::vector<std::string> model{shorter.text, longer.text, "听"};
+    const std::vector<std::uint64_t> complete{input.size(), input.size(), 4};
+    const std::vector<SyntaxBoundaryPair> no_cross{SyntaxBoundaryPair::unchanged, SyntaxBoundaryPair::blocked};
+    const std::vector<SyntaxBoundaryPair> allow_cross{SyntaxBoundaryPair::unchanged, SyntaxBoundaryPair::allowed};
+    if (owo::ipc::apply_visible_sentence_swap(model, ordered, complete, {0, 0, 2}, {true, true, false},
+        {0, 0, 0}, input.size(), {}, {}, no_cross) || ordered[0] != longer.text) return 58;
+    if (owo::ipc::apply_visible_sentence_swap(model, ordered, complete, {0, 1, 2}, {true, true, false},
+        {0, 0, 0}, input.size(), {}, {}, allow_cross) || ordered[0] != longer.text) return 59;
+    if (owo::ipc::apply_visible_sentence_swap(model, ordered, complete, {0, 0, 2}, {true, true, false},
+        {0, 0, 0}, input.size(), {}, {}, allow_cross) != 0 ||
+        ordered != std::vector<std::string>{shorter.text, longer.text, "听"}) return 60;
+
     owo::ipc::apply_contextual_candidate_order(
         {"问题", "工作", "世界", "问"}, 8,
         {"工作", "世界", "问题", "问"}, {8, 8, 8, 2}, ordered, consumed);

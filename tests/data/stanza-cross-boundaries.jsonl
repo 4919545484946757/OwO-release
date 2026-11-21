@@ -1,0 +1,8 @@
+{"id":"hearing","input":"tingbujiannideshengyin","expected":["听不见你的声音"]}
+{"id":"hearing-manual","input":"ting'bu'jian'ni'de'sheng'yin","expected":["听不见你的声音"],"segmentation":"ting'bu'jian'ni'de'sheng'yin"}
+{"id":"no-add","input":"butianjia","expected":["不添加"]}
+{"id":"want-all","input":"yaoquanbu","expected":["要全部"]}
+{"id":"boundary-connect-or-place","input":"xianjiedao","expected":["衔接到","西安街道"]}
+{"id":"boundary-candidate-or-placement","input":"houxuanzhi","expected":["候选值","后续安置"]}
+{"id":"custom","input":"yikuangaoduzidingyi","expected":["一款高度自定义"]}
+{"id":"short-control","input":"nihao","expected":["你好"]}

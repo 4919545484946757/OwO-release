@@ -6,9 +6,11 @@
 #include "owo/ipc/named_pipe.h"
 #include "owo/ipc/contextual_candidate_order.h"
 #include "owo/model/model_protocol.h"
+#include "owo/model/stanza_backend.h"
 #include "owo/protocol/messages.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -19,9 +21,16 @@ namespace {
 using namespace owo;
 class HiddenFirst final : public model::IModelBackend {
 public:
-    std::string_view id() const noexcept override { return "owo.test.snapshot"; }
+    std::atomic<bool> syntax_trial{};
+    std::string_view id() const noexcept override {
+        return syntax_trial ? model::kStanzaBackendId : "owo.test.snapshot";
+    }
     model::ModelResult rank(const model::ModelRequest& request, std::stop_token) override {
         auto candidates = request.candidates;
+        if (syntax_trial) {
+            if (candidates.size() >= 2) std::swap(candidates[0], candidates[1]);
+            return {request.request_id, model::ModelStatus::success, std::move(candidates), {}};
+        }
         const auto target = request.input == "mingtianshangwushidianqian" ? "明天上午十点前" :
             request.input == "rgs" ? "如果是" :
             request.input == "xianjiedao" ? "衔接到" :
@@ -74,6 +83,8 @@ int main() {
         {{"shou", "xuan"}, "首选", 234000}, {{"shou", "xuan"}, "手癣", 94},
         {{"shou"}, "首", 100000}, {{"shou"}, "手", 1000},
         {{"kai", "jie"}, "开解", 10000000}, {{"zai", "shou"}, "在手", 10000000},
+        {{"zuo", "an"}, "作案", 900000}, {{"xian", "chang"}, "现场", 900000},
+        {{"xi", "an", "chang"}, "西安厂", 900000},
         {{"kuang", "wang"}, "狂妄", 10000}, {{"wang"}, "王", 1000000}, {{"wang"}, "妄", 100}};
     entries.insert(entries.end(), {
         {{"ming", "tian", "shang", "wu"}, "明天上午", 500000},
@@ -151,6 +162,7 @@ int main() {
             if (ranked.model_pending) continue;
             if (ranked.candidates.empty()) { ok = false; return base; }
             base.candidates = std::move(ranked.candidates); base.candidate_consumed = std::move(ranked.candidate_consumed); base.candidate_groups = std::move(ranked.candidate_groups); base.model_pending = false;
+            if (!ranked.syllables.empty()) base.syllables = std::move(ranked.syllables);
             return base;
         }
         ok = false; return base;
@@ -324,6 +336,39 @@ int main() {
     expect("mingtianshangwushidianqian", "", "", "明天上午十点前");
     expect("qian", "fenge", "分隔", "前");
     expect("xiufuleisiwenti", "", "", "修复类似问题"); // An intact leading word keeps its lexical guard.
+    backend.syntax_trial = true;
+    for (const bool manual : {false, true}) {
+        protocol::Message request;
+        request.type = protocol::MessageType::candidate_request;
+        request.text = manual ? "zuo'an'xian'chang" : "zuoanxianchang";
+        request.context = "syntax-boundary-fixture";
+        const auto base = send(request);
+        const auto final = settle(base);
+        if (manual) {
+            if (!same(base, final) || base.syllables != final.syllables) {
+                std::cerr << "Syntax rewrote a manual boundary\n";
+                ok = false;
+            }
+            continue;
+        }
+        const std::vector<std::string> compact{"zuo", "an", "xian", "chang"};
+        const std::vector<std::string> split{"zuo", "an", "xi", "an", "chang"};
+        if (base.candidates.size() < 2 || final.candidates.size() != base.candidates.size() ||
+            final.candidates[0] != base.candidates[1] || final.candidates[1] != base.candidates[0] ||
+            final.syllables != (final.candidates[0] == "作案现场" ? compact : split) ||
+            final.candidate_consumed != base.candidate_consumed || final.candidate_groups != base.candidate_groups) {
+            std::cerr << "Cross-boundary model update did not atomically replace the leader and preview\n"
+                      << protocol::encode_message(base) << '\n' << protocol::encode_message(final) << '\n';
+            ok = false;
+        }
+        request.expanded = true;
+        const auto expanded = settle(send(request));
+        if (expanded.candidates.size() < 2 || final.candidates.size() < 2 ||
+            expanded.candidates[0] != final.candidates[0] || expanded.syllables != final.syllables) {
+            std::cerr << "Expanded snapshot did not reuse cross-boundary ranking and preview\n";
+            ok = false;
+        }
+    }
     protocol::Message stop; stop.type = protocol::MessageType::shutdown_request; static_cast<void>(send(stop));
     client.reset(); server.join();
     model::ModelMessage model_stop; model_stop.type = model::ModelMessageType::shutdown_request;

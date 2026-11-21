@@ -636,6 +636,11 @@ std::uint64_t candidate_group(const engine::Candidate& candidate, std::size_t fu
 
 class CandidateResultCache {
 public:
+    [[nodiscard]] const CachedCandidateResult* peek_existing(const CandidateCacheKey& key) const {
+        const auto found = entries_.find(key);
+        return found == entries_.end() ? nullptr : &found->second->second;
+    }
+
     [[nodiscard]] std::optional<CachedCandidateResult> get_existing(
         const CandidateCacheKey& key) {
         const auto found = entries_.find(key);
@@ -1432,6 +1437,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
         bool partitioned{};
         bool sentence_recall{};
         bool abbreviation_recall{};
+        bool syntax_boundaries_enabled{};
         std::vector<std::string> contextual_preferences;
         std::vector<std::string> learned_preferences;
     };
@@ -1936,10 +1942,33 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                             copy_visible(response.candidates, pending.candidates);
                             copy_visible(response.candidate_consumed, pending.candidate_consumed);
                             copy_visible(response.candidate_groups, pending.candidate_groups);
-                            apply_visible_sentence_swap(update.candidates, response.candidates,
+                            const auto cached = candidate_cache.peek_existing(pending.cache_key);
+                            std::vector<SyntaxBoundaryPair> boundaries;
+                            if (cached && cached->candidates.size() >= pending.visible_count) {
+                                const auto& rows = cached->candidates;
+                                boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
+                                for (std::size_t i = 1; i < pending.visible_count; ++i) {
+                                    const auto& left = rows[i - 1];
+                                    const auto& right = rows[i];
+                                    if (left.text != response.candidates[i - 1] || right.text != response.candidates[i])
+                                        continue;
+                                    if (left.source_segments == right.source_segments ||
+                                        left.match_kind != engine::InputMatchKind::exact ||
+                                        right.match_kind != engine::InputMatchKind::exact) {
+                                        boundaries[i] = SyntaxBoundaryPair::unchanged;
+                                    } else if (pending.syntax_boundaries_enabled && syntax_can_compare_boundaries(left,
+                                            right, cached->parsed.normalized_input)) {
+                                        boundaries[i] = SyntaxBoundaryPair::allowed;
+                                    }
+                                }
+                            }
+                            const auto swapped = apply_visible_sentence_swap(update.candidates, response.candidates,
                                 response.candidate_consumed, response.candidate_groups,
                                 pending.generated_sentences, pending.candidate_confidence,
-                                pending.full_input_bytes, pending.contextual_preferences, pending.learned_preferences);
+                                pending.full_input_bytes, pending.contextual_preferences, pending.learned_preferences,
+                                boundaries);
+                            if (cached && swapped == 0 && boundaries.size() > 1 && boundaries[1] == SyntaxBoundaryPair::allowed)
+                                response.syllables = cached->candidates[1].source_segments;
                         } else {
                         apply_contextual_candidate_order(
                             update.candidates, pending.full_input_bytes,
@@ -3126,6 +3155,8 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                         pending_model.partitioned = candidate_partition_enabled && candidate_page_size >= 4;
                         pending_model.sentence_recall = sentence_recall;
                         pending_model.abbreviation_recall = abbreviation_recall;
+                        pending_model.syntax_boundaries_enabled = full_pinyin_scheme && !symbol_state &&
+                            decoded.message.manual_breaks.empty() && decoded.message.text.find('\'') == std::string::npos;
                         pending_model.contextual_preferences =
                             std::move(contextual_preferences);
                         pending_model.learned_preferences = std::move(learned_preferences);

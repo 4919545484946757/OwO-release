@@ -106,11 +106,17 @@ public:
         if (request.timeout <= 0ms) return failure(Read::timeout);
         std::vector<std::size_t> slots;
         const auto length = request.candidates.empty() ? 0 : han_length(request.candidates.front());
-        if (length >= 4) {
-            for (std::size_t i = 0; i < request.candidates.size() && slots.size() < max_candidates; ++i)
-                if (han_length(request.candidates[i]) == length) slots.push_back(i);
+        if (length >= 3) {
+            for (std::size_t i = 0; i < request.candidates.size() && slots.size() < max_candidates; ++i) {
+                const auto other = han_length(request.candidates[i]);
+                if (other >= 3 && (other == length || other + 1 == length || other == length + 1))
+                    slots.push_back(i);
+            }
         }
         if (slots.size() < 2) return {request.request_id, ModelStatus::success, request.candidates, {}};
+        if (length == 3 && std::none_of(slots.begin(), slots.end(), [&](auto i) {
+                return han_length(request.candidates[i]) != length;
+            })) return {request.request_id, ModelStatus::success, request.candidates, {}};
         std::unique_lock lock(mutex_, std::defer_lock);
         while (!lock.try_lock_for(1ms)) {
             if (stop.stop_requested()) return failure(Read::cancelled);
@@ -152,7 +158,14 @@ public:
         constexpr std::int64_t promotion_margin = 160;
         auto ranked = request.candidates;
         for (std::size_t i = 1; i < scores.size(); ++i) {
-            if (scores[i].second < scores[i - 1].second + promotion_margin) continue;
+            const auto left = han_length(request.candidates[slots[i - 1]]);
+            const auto right = han_length(request.candidates[slots[i]]);
+            const auto scale = static_cast<std::int64_t>((std::min)(left, right));
+            const auto left_score = scores[i - 1].second * scale / static_cast<std::int64_t>(left);
+            const auto right_score = scores[i].second * scale / static_cast<std::int64_t>(right);
+            // More characters can provide more edges even without clearer
+            // syntax. Compare evidence density on the shorter reading's scale.
+            if (right_score < left_score + promotion_margin) continue;
             std::swap(ranked[slots[i]], ranked[slots[i - 1]]);
             break;
         }

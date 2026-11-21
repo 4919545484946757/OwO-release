@@ -4990,19 +4990,22 @@ void TextService::worker_loop(const std::stop_token stop_token) {
         }
 
         // Show deterministic base candidates immediately. A later model result
-        // is posted as a preserve-paging update, so it atomically replaces only
-        // candidate rows without clearing the reading or recreating the window.
+        // is posted as a preserve-paging update. A verified cross-reading
+        // winner may also supply its exact preview in that same frame.
         // This removes the model timeout from first-candidate latency.
         if (!PostMessageW(message_window_, kCandidateReady, 0,
                           reinterpret_cast<LPARAM>(result.get())))
             continue;
         result.release();
 
-        for (int attempt = 0; attempt < 1 && !stop_token.stop_requested(); ++attempt) {
+        // Core may return pending after its short wait, even though the
+        // backend is still within budget. Never delay the first page or
+        // keep polling after newer keystrokes.
+        for (int attempt = 0; attempt < 4 && !stop_token.stop_requested(); ++attempt) {
             {
                 std::unique_lock lock(request_mutex_);
                 const bool interrupted = request_ready_.wait_for(
-                    lock, stop_token, std::chrono::milliseconds(2), [this] {
+                    lock, stop_token, std::chrono::milliseconds(attempt == 0 ? 2 : 16), [this] {
                         return pending_request_.has_value() || !feedback_requests_.empty();
                     });
                 if (interrupted || stop_token.stop_requested()) break;
@@ -5049,6 +5052,10 @@ void TextService::worker_loop(const std::stop_token stop_token) {
                 ranked->candidates = std::move(intelligent_candidates);
                 ranked->candidate_consumed = std::move(intelligent_consumed);
                 ranked->candidate_groups = std::move(intelligent_groups);
+                for (const auto& syllable : update.message.syllables) {
+                    if (!ranked->segmented_input.empty()) ranked->segmented_input.push_back(L'\'');
+                    ranked->segmented_input += wide_from_utf8(syllable);
+                }
                 if (PostMessageW(message_window_, kCandidateReady, 0,
                                  reinterpret_cast<LPARAM>(ranked.get())))
                     ranked.release();
@@ -5075,6 +5082,11 @@ void TextService::handle_candidate_result(CandidateResult* raw_result) {
         schedule_candidate_request(false);
         return;
     }
+    if (result->preserve_paging && !result->segmented_input.empty() && pressed_target_)
+        return; // Keep the exact row the pointer is already pressing.
+    if (result->preserve_paging && result->segmented_input.empty() && result->candidates == candidates_ &&
+        result->candidate_consumed == candidate_consumed_ && result->candidate_groups == candidate_groups_)
+        return; // A no-op model result should not repaint the first frame.
     // A deferred cold query is not a final empty result. Keep the previous
     // complete frame (and its geometry/backdrop) until this request has a
     // usable snapshot. Clearing it here produces a status-only frame between
@@ -5111,18 +5123,17 @@ void TextService::handle_candidate_result(CandidateResult* raw_result) {
             ? std::span<const std::uint64_t>{} : std::span<const std::uint64_t>(candidate_groups_));
     if (candidates_expanded_)
         expanded_pages_.ensure_visible(candidates_.size(), candidate_page_width(), kExpandedVisibleRows);
-    if (!result->preserve_paging) {
+    if (!result->preserve_paging)
         has_more_candidates_ = result->has_more;
-        if (!result->segmented_input.empty()) {
-            if (is_agent_mode() && !input_buffer_.empty() && input_buffer_.front() == L'v')
-                segmented_input_ = L"v" + case_preserving_segmented_input(
-                    std::wstring_view(input_buffer_).substr(1), result->segmented_input);
-            else if (result->symbol_preview)
-                segmented_input_ = std::move(result->segmented_input);
-            else
-                segmented_input_ = case_preserving_segmented_input(
-                    input_buffer_, result->segmented_input);
-        }
+    if (!result->segmented_input.empty()) {
+        if (is_agent_mode() && !input_buffer_.empty() && input_buffer_.front() == L'v')
+            segmented_input_ = L"v" + case_preserving_segmented_input(
+                std::wstring_view(input_buffer_).substr(1), result->segmented_input);
+        else if (result->symbol_preview)
+            segmented_input_ = std::move(result->segmented_input);
+        else
+            segmented_input_ = case_preserving_segmented_input(
+                input_buffer_, result->segmented_input);
     }
     if (!result->preserve_paging && deferred_page_direction_ != 0) {
         const int movement = std::exchange(deferred_page_direction_, 0);
