@@ -251,6 +251,9 @@ ConfigValidationResult validate_config(const AppConfig& value) {
         return {false, "candidate_page_size must be between 1 and 9"};
     if (value.candidate_wrap_length < 4 || value.candidate_wrap_length > 64)
         return {false, "candidate_wrap_length must be between 4 and 64"};
+    if (value.candidate_fallback_position != "bottom-right" && value.candidate_fallback_position != "bottom-left" &&
+        value.candidate_fallback_position != "top-right" && value.candidate_fallback_position != "top-left")
+        return {false, "candidate_fallback_position must be a screen corner"};
     if (value.alt_code_preview_page_size < 2 ||
         value.alt_code_preview_page_size > 10)
         return {false, "alt_code_preview_page_size must be between 2 and 10"};
@@ -388,7 +391,7 @@ ConfigParseResult parse_config(const std::string_view utf8) {
                                (version >= 18 ? std::size(symbol_required) : 0) +
                                (version >= 19 ? 1 : 0) + (version >= 20 ? 1 : 0) +
                                (version >= 21 ? 1 : 0) + (version >= 22 ? 1 : 0) +
-                               (version >= 23 ? 1 : 0) + (version >= 24 ? 1 : 0);
+                               (version >= 23 ? 1 : 0) + (version >= 24 ? 1 : 0) + (version >= 25 ? 1 : 0);
     if (fields.size() != expected_size)
         return {false, {}, "configuration fields are missing or unknown"};
     for (const auto key : base_required)
@@ -447,6 +450,11 @@ ConfigParseResult parse_config(const std::string_view utf8) {
     if (version >= 24 && (!fields.contains("candidate_undo_enabled") ||
         !parse_bool(fields["candidate_undo_enabled"], value.candidate_undo_enabled)))
         return {false, {}, "candidate_undo_enabled is missing or invalid"};
+    if (version >= 25) {
+        if (!fields.contains("candidate_fallback_position"))
+            return {false, {}, "candidate_fallback_position is missing"};
+        value.candidate_fallback_position = fields["candidate_fallback_position"];
+    }
     if (version >= 19) {
         if (!fields.contains("pinyin_preview_location"))
             return {false, {}, "pinyin_preview_location is missing"};
@@ -635,7 +643,8 @@ ConfigParseResult parse_config(const std::string_view utf8) {
 
 std::string serialize_config(const AppConfig& value) {
     if (!validate_config(value).ok) return {};
-    const auto version = !value.candidate_undo_enabled ? 24U : value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :
+    const auto version = value.candidate_fallback_position != "bottom-right" ? 25U :
+        !value.candidate_undo_enabled ? 24U : value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :
         value.input_scheme_order.empty() && value.input_scheme_picker_enabled ? 19U : 21U;
     return "schema_version=" + std::to_string(version) +
            "\ninput_scheme=" + value.input_scheme +
@@ -645,7 +654,9 @@ std::string serialize_config(const AppConfig& value) {
                (value.candidate_selection_numpad ? "true" : "false") : "") +
            (version >= 23 ? std::string("\nsyntax_collocation_enabled=") +
                (value.syntax_collocation_enabled ? "true" : "false") : "") +
-           (version >= 24 ? "\ncandidate_undo_enabled=false" : "") +
+           (version >= 24 ? std::string("\ncandidate_undo_enabled=") +
+               (value.candidate_undo_enabled ? "true" : "false") : "") +
+           (version >= 25 ? "\ncandidate_fallback_position=" + value.candidate_fallback_position : "") +
            "\ncandidate_page_size=" + std::to_string(value.candidate_page_size) +
            "\ncandidate_wrap_length=" + std::to_string(value.candidate_wrap_length) +
            "\npinyin_preview_location=" + value.pinyin_preview_location +

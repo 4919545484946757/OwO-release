@@ -1,7 +1,44 @@
 #include "owo/tsf/candidate_window_order.h"
+#include "owo/tsf/candidate_placement.h"
 #include <iostream>
 
 int main() {
+    using namespace owo::tsf;
+    const RECT work{-1920, 0, 0, 1040}; // left monitor, 40 px taskbar excluded
+    const SIZE size{480, 160};
+    const auto point = [&](std::string_view corner) {
+        return candidate_placement(work, size, {}, corner, 8, 6).position;
+    };
+    const auto above = candidate_placement(work, size, RECT{-5,1000,-5,1020}, "top-left", 8, 6);
+    const auto below = candidate_placement(work, size, RECT{-1800,100,-1800,120}, "top-left", 8, 6);
+    const auto tiny = candidate_placement({2,3,3,4}, size, {}, "bottom-right", 8, 6);
+    const RECT monitor{-1920,0,0,1080};
+    const auto revealed = exclude_candidate_edge_bar(monitor, monitor, {-1920,1032,0,1080});
+    const auto vertical = exclude_candidate_edge_bar(monitor, monitor, {-1920,0,-1860,1080});
+    const auto normal = exclude_candidate_edge_bar(work, monitor, {-1920,1040,0,1080});
+    if (valid_candidate_anchor({}) || !valid_candidate_anchor({-5,1000,-5,1020}) ||
+        !same_candidate_position(point("bottom-right"), {-488,872}) ||
+        !same_candidate_position(point("bottom-left"), {-1912,872}) ||
+        !same_candidate_position(point("top-right"), {-488,8}) ||
+        !same_candidate_position(point("top-left"), {-1912,8}) ||
+        !same_candidate_position(above.position, {-488,834}) ||
+        !same_candidate_position(below.position, {-1800,126}) ||
+        tiny.size.cx != 1 || tiny.size.cy != 1 || !same_candidate_position(tiny.position, {2,3}) ||
+        revealed.bottom != 1032 || vertical.left != -1860 || !EqualRect(&normal,&work)) {
+        std::cerr << "Candidate placement escaped the work area or chose the wrong edge\n"; return 2;
+    }
+    CandidatePositionMotion motion;
+    motion.reset({-1000,250});
+    auto start = motion.retarget({-1000,250},{-800,320},1000,true);
+    const auto middle = motion.advance(1040);
+    const auto continued = motion.retarget(middle,{-800,320},1050,true);
+    if (!same_candidate_position(start, {-1000,250}) || !same_candidate_position(continued,middle) ||
+        middle.x <= -1000 || middle.x >= -800 || middle.y <= 250 || middle.y >= 320 ||
+        !same_candidate_position(motion.advance(1130),{-800,320}) || motion.active() ||
+        !same_candidate_position(motion.retarget({-800,320},{100,50},1140,false),{100,50}) ||
+        motion.active()) {
+        std::cerr << "Candidate motion did not settle or restarted for an unchanged target\n"; return 3;
+    }
     const HWND foreground = GetForegroundWindow();
     const auto create = [] {
         return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,

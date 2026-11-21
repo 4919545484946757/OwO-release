@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$PublishDirectory = '', [switch]$FreshAutoSaveDefaults, [switch]$CandidateUndoOnly)
+param([string]$PublishDirectory = '', [switch]$FreshAutoSaveDefaults, [switch]$CandidateUndoOnly, [switch]$CandidateFallbackOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -98,7 +98,7 @@ function Select-Scheme($window, $process, [string]$name, [string]$comboId = 'Inp
     Start-Sleep -Milliseconds 300
 }
 
-$fixtureSchemes = if ($CandidateUndoOnly) { @('full_pinyin') } else { @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie') }
+$fixtureSchemes = if ($CandidateUndoOnly -or $CandidateFallbackOnly) { @('full_pinyin') } else { @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie') }
 foreach ($scheme in $fixtureSchemes) {
     $fixture = Join-Path $testRoot ($scheme -replace '[^a-zA-Z0-9_]', '_')
     [void](New-Item -ItemType Directory -Path $fixture)
@@ -112,7 +112,7 @@ foreach ($scheme in $fixtureSchemes) {
     Save-Field $config 'chinese_punctuation_mask' '3'
     Save-Field $config 'user_learning_sensitivity' '2'
     $preferences = Join-Path $fixture 'settings-ui.json'
-    if ((-not $FreshAutoSaveDefaults -and -not $CandidateUndoOnly) -or $scheme -ne 'full_pinyin') {
+    if ((-not $FreshAutoSaveDefaults -and -not $CandidateUndoOnly -and -not $CandidateFallbackOnly) -or $scheme -ne 'full_pinyin') {
         [IO.File]::WriteAllText($preferences, '{"AutoSaveEnabled":false}')
     }
     $startInfo = New-Object Diagnostics.ProcessStartInfo
@@ -138,6 +138,24 @@ foreach ($scheme in $fixtureSchemes) {
         if ($null -eq $window -or $null -eq $nav -or -not $nav.Current.IsEnabled) { throw 'Settings did not become ready.' }
         $builtIn = $scheme -ne 'plugin:example.input/cangjie'
         $phonetic = $scheme -eq 'full_pinyin'
+        if ($CandidateFallbackOnly) {
+            Navigate $window '通用设置'
+            Check-Enabled $window 'CandidateFallbackPosition' $true
+            foreach ($choice in @(@('左上角','top-left'),@('右下角',$null))) {
+                Select-Scheme $window $process $choice[0] 'CandidateFallbackPosition'
+                $deadline = [DateTime]::UtcNow.AddSeconds(8)
+                do {
+                    Start-Sleep -Milliseconds 150
+                    $saved = Read-Config $config
+                } until ($saved['candidate_fallback_position'] -eq $choice[1] -or [DateTime]::UtcNow -ge $deadline)
+                if ($saved['candidate_fallback_position'] -ne $choice[1] -or $saved['candidate_page_size'] -ne '9') {
+                    throw 'Candidate fallback position did not save independently.'
+                }
+                $script:checks++
+            }
+            Write-Output "PASS: Candidate fallback position global preference and persistence."
+            continue
+        }
         Navigate $window '候选与输入'
         Check-Enabled $window 'CandidateUndo' $phonetic
         if ($CandidateUndoOnly) {

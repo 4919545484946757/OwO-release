@@ -28,6 +28,13 @@ public sealed partial class MainPage
             () => PreferredInputScheme, SelectInputScheme);
         _settingsEditors.Bind(nameof(SettingsSnapshot.InputSchemeOrder), CaptureInputSchemeOrder, LoadInputSchemeOrder);
         Card(nameof(SettingsSnapshot.InputScheme), InputSchemeCard, "输入方案", "全拼 拼音 英文 精确编码 表码 插件 启用 排序");
+        string[] fallbackPositions = ["bottom-right", "bottom-left", "top-right", "top-left"];
+        _settingsEditors.Bind(nameof(SettingsSnapshot.CandidateFallbackPosition),
+            () => fallbackPositions[Math.Max(0, CandidateFallbackPosition.SelectedIndex)],
+            value => CandidateFallbackPosition.SelectedIndex = Math.Max(0, Array.IndexOf(fallbackPositions, value)),
+            CandidateFallbackPosition);
+        Card(nameof(SettingsSnapshot.CandidateFallbackPosition), CandidateFallbackPositionCard,
+            "候选栏备用位置", "候选框 光标 跟随 定位 屏幕 四角 任务栏");
 
         Number(nameof(SettingsSnapshot.CandidatePageSize), CandidatePageSize, 1, 9, "每页候选数");
         _settingsEditors.Bind(nameof(SettingsSnapshot.PinyinPreviewLocation),

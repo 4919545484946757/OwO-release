@@ -14,6 +14,7 @@
 #include "owo/compatibility/uia_text_verifier.h"
 #include "inline_preedit.h"
 #include "candidate_undo.h"
+#include "owo/tsf/candidate_placement.h"
 #include "selection_assistant.h"
 #include "zero_candidate.h"
 
@@ -198,9 +199,13 @@ private:
     void apply_candidate_window_effects() noexcept;
     bool prepare_blurred_candidate_background() noexcept;
     [[nodiscard]] bool present_candidate_surface() noexcept;
-    void maintain_candidate_window_order() noexcept;
+    void maintain_candidate_window_order();
     void update_candidate_shadow() noexcept;
-    void hide_candidate_windows() noexcept;
+    void hide_candidate_windows(bool retire_ui = true) noexcept;
+    void update_candidate_placement(bool redraw);
+    void advance_candidate_position();
+    void poll_candidate_anchor();
+    bool apply_candidate_anchor(std::optional<RECT>, HWND host) noexcept;
     bool publish_candidate_ui();
     void end_candidate_ui() noexcept;
     CandidateUiElement* candidate_ui_{};
@@ -410,6 +415,11 @@ private:
     POINT candidate_present_position_{};
     SIZE candidate_present_size_{};
     SIZE candidate_content_size_{};
+    HMONITOR candidate_placement_monitor_{};
+    RECT candidate_work_area_{}, candidate_motion_area_{};
+    CandidatePositionMotion candidate_position_motion_;
+    bool candidate_motion_timer_{};
+    bool candidate_order_timer_{};
     bool candidate_present_geometry_valid_{};
     bool candidate_present_expanded_{};
     HHOOK keyboard_hook_{nullptr};
@@ -434,6 +444,7 @@ private:
     SIZE candidate_shadow_surface_size_{};
     owo::plugin::CandidateTheme candidate_shadow_theme_{};
     bool candidate_shadow_surface_valid_{false};
+    std::optional<RECT> candidate_shadow_clip_;
     ID2D1SolidColorBrush* background_brush_{nullptr};
     ID2D1SolidColorBrush* border_brush_{nullptr};
     ID2D1SolidColorBrush* divider_brush_{nullptr};
@@ -572,8 +583,11 @@ private:
     std::wstring alt_code_digits_;
     std::vector<AltCodePreviewItem> alt_code_preview_items_;
     std::size_t alt_code_preview_page_{0};
-    POINT candidate_anchor_{};
-    bool candidate_anchor_valid_{false};
+    std::optional<RECT> candidate_anchor_;
+    HWND candidate_anchor_host_{};
+    ULONGLONG candidate_anchor_stamp_{};
+    bool candidate_anchor_probe_pending_{};
+    std::uint64_t candidate_anchor_ticket_{};
     std::mutex request_mutex_;
     std::condition_variable_any request_ready_;
     std::optional<PendingRequest> pending_request_;

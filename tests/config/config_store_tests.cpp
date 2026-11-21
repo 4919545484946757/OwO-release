@@ -53,6 +53,17 @@ int main(const int argc, char** argv) {
         if (owo::config::parse_config(encoded).ok) return 107;
     }
     if (!migrated_preview.value.candidate_undo_enabled || !keypad_roundtrip.value.candidate_undo_enabled) return 108;
+    if (migrated_preview.value.candidate_fallback_position != "bottom-right") return 113;
+    for (const std::string_view corner : {"bottom-left", "top-right", "top-left"}) {
+        auto value = keypad;
+        value.candidate_fallback_position = corner;
+        const auto encoded = owo::config::serialize_config(value);
+        const auto decoded = owo::config::parse_config(encoded);
+        if (!encoded.starts_with("schema_version=25\n") || !decoded.ok || decoded.value != value) return 114;
+    }
+    auto invalid_corner = keypad;
+    invalid_corner.candidate_fallback_position = "center";
+    if (owo::config::validate_config(invalid_corner).ok) return 115;
     for (const bool use_syntax : {false, true}) {
         auto disabled = keypad;
         disabled.syntax_collocation_enabled = use_syntax;

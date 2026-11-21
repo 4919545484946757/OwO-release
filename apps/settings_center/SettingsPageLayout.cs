@@ -63,7 +63,7 @@ public sealed partial class MainPage
 
         GeneralPreferencesContent.Children.Clear();
         GeneralPreferencesContent.Children.Add(SettingsColumns(
-            SettingsSection("使用偏好", null, [AutoSaveCard, _settingsThemeCard!, _logoThemeCard!], "GeneralPreferenceLayout"),
+            SettingsSection("使用偏好", null, [AutoSaveCard, _settingsThemeCard!, _logoThemeCard!, CandidateFallbackPositionCard], "GeneralPreferenceLayout"),
             SettingsSection("备份与诊断", null, [ConfigurationTransferCard, DiagnosticsEntryCard], "GeneralMaintenanceLayout")));
         GeneralPreferencesContent.Children.Add(OnlineDistributionHost);
     }

@@ -173,6 +173,7 @@ public sealed partial class MainPage : Page
         SetBusy(true);
         try {
             if (_currentPage == "general") {
+                ApplyPageDefaults(await _client.LoadDefaultsAsync());
                 AutoSaveSettings.IsOn = true;
                 _logoThemeSelector.SelectedIndex = 0;
                 return;

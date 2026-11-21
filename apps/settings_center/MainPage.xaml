@@ -882,6 +882,20 @@
                                     <ToggleSwitch x:Name="AutoSaveSettings" Grid.Column="1" IsOn="True" Toggled="AutoSaveSettings_Toggled" AutomationProperties.Name="自动保存设置"/>
                                 </Grid>
                             </Border>
+                            <Border x:Name="CandidateFallbackPositionCard" Style="{StaticResource SettingsCardStyle}">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="候选栏备用位置" Style="{StaticResource SettingTitleStyle}"/>
+                                        <TextBlock Text="无法定位输入光标时，在当前应用所在屏幕的可用区域显示。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                    </StackPanel>
+                                    <local:ScrollNeutralComboBox x:Name="CandidateFallbackPosition" Grid.Column="1" MinWidth="96"
+                                            VerticalAlignment="Center" SelectedIndex="0" AutomationProperties.Name="候选栏备用位置">
+                                        <ComboBoxItem Content="右下角"/><ComboBoxItem Content="左下角"/>
+                                        <ComboBoxItem Content="右上角"/><ComboBoxItem Content="左上角"/>
+                                    </local:ScrollNeutralComboBox>
+                                </Grid>
+                            </Border>
                             <Border x:Name="ConfigurationTransferCard" Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel Spacing="10">
                                     <TextBlock Text="配置导入与导出" Style="{StaticResource SettingTitleStyle}"/>

@@ -103,7 +103,11 @@ constexpr UINT_PTR kCandidateUndoTimer = 0x4f59;
 constexpr UINT kCandidateUndoLifetimeMs = 10'000;
 constexpr UINT kCandidateUndoProbeMs = 20;
 constexpr UINT kCandidateUndoWaitMs = 800;
-constexpr UINT_PTR kSchemePickerTimer = 0x4f59;
+constexpr UINT_PTR kSchemePickerTimer = 0x4f5a;
+constexpr UINT_PTR kCandidatePositionTimer = 0x4f5b;
+constexpr UINT kCandidatePlacementChanged = WM_APP + 10;
+constexpr UINT kCandidatePlacementReflow = WM_APP + 11;
+constexpr ULONGLONG kCandidateAnchorGraceMs = 280;
 constexpr UINT kPluginCommitReady = WM_APP + 6;
 constexpr UINT kInlinePreeditChanged = WM_APP + 7;
 constexpr UINT kSchemePickerRelease = WM_APP + 8;
@@ -679,61 +683,50 @@ private:
     std::optional<CandidateUndoEvidence> undo_;
 };
 
-class CaretEditSession final : public ITfEditSession {
-public:
-    CaretEditSession(ITfContext* context, POINT* anchor, bool* valid)
-        : context_(context), anchor_(anchor), valid_(valid) {
-        context_->AddRef();
-    }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override {
-        if (object == nullptr) return E_POINTER;
-        *object = nullptr;
-        if (iid == IID_IUnknown || iid == IID_ITfEditSession) {
-            *object = static_cast<ITfEditSession*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(InterlockedIncrement(&references_));
-    }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const auto remaining = InterlockedDecrement(&references_);
-        if (remaining == 0) delete this;
-        return static_cast<ULONG>(remaining);
-    }
-    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
-        *valid_ = false;
-        TF_SELECTION selection{};
-        ULONG fetched = 0;
-        HRESULT result = context_->GetSelection(cookie, TF_DEFAULT_SELECTION, 1,
-                                                &selection, &fetched);
-        if (FAILED(result) || fetched != 1 || selection.range == nullptr) return result;
-        ITfContextView* view = nullptr;
-        result = context_->GetActiveView(&view);
-        if (SUCCEEDED(result)) {
-            RECT bounds{};
-            BOOL clipped = FALSE;
-            result = view->GetTextExt(cookie, selection.range, &bounds, &clipped);
-            if (SUCCEEDED(result)) {
-                anchor_->x = bounds.left;
-                anchor_->y = bounds.bottom;
-                *valid_ = true;
-            }
-            view->Release();
-        }
-        selection.range->Release();
-        return result;
-    }
+std::optional<RECT> native_candidate_caret(HWND host) noexcept {
+    GUITHREADINFO info{sizeof(info)};
+    if (!host || !GetGUIThreadInfo(GetCurrentThreadId(), &info) || !info.hwndCaret ||
+        !info.hwndFocus || (info.hwndFocus != info.hwndCaret && !IsChild(info.hwndFocus, info.hwndCaret)) ||
+        GetAncestor(info.hwndFocus, GA_ROOT) != host || GetAncestor(info.hwndCaret, GA_ROOT) != host ||
+        !valid_candidate_anchor(info.rcCaret)) return {};
+    POINT top{info.rcCaret.left, info.rcCaret.top}, bottom{info.rcCaret.right, info.rcCaret.bottom};
+    if (!ClientToScreen(info.hwndCaret, &top) || !ClientToScreen(info.hwndCaret, &bottom)) return {};
+    return RECT{top.x, top.y, bottom.x, bottom.y};
+}
 
-private:
-    ~CaretEditSession() { context_->Release(); }
-    LONG references_{1};
-    ITfContext* context_;
-    POINT* anchor_;
-    bool* valid_;
-};
+RECT candidate_monitor_work_area(const MONITORINFO& info) noexcept {
+    RECT work = info.rcWork;
+    for (const auto* class_name : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"}) {
+        HWND bar{};
+        for (unsigned index = 0; index < 8; ++index) {
+            bar = FindWindowExW(nullptr, bar, class_name, nullptr);
+            if (!bar) break;
+            RECT bounds{};
+            if (IsWindowVisible(bar) && GetWindowRect(bar, &bounds))
+                work = exclude_candidate_edge_bar(work, info.rcMonitor, bounds);
+        }
+    }
+    return work;
+}
+
+std::optional<RECT> read_candidate_caret(ITfContext* context, TfEditCookie cookie, HWND host) {
+    TF_SELECTION selection{};
+    ULONG fetched{};
+    const auto selected = context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+    Microsoft::WRL::ComPtr<ITfRange> range;
+    range.Attach(selection.range);
+    Microsoft::WRL::ComPtr<ITfContextView> view;
+    if (SUCCEEDED(selected) && fetched == 1 && range &&
+        SUCCEEDED(context->GetActiveView(&view)) && view &&
+        SUCCEEDED(range->Collapse(cookie, selection.style.ase == TF_AE_START ? TF_ANCHOR_START : TF_ANCHOR_END))) {
+        RECT bounds{};
+        BOOL clipped = FALSE;
+        if (view->GetTextExt(cookie, range.Get(), &bounds, &clipped) == S_OK &&
+            !clipped && valid_candidate_anchor(bounds) &&
+            MonitorFromPoint({bounds.left, bounds.top}, MONITOR_DEFAULTTONULL)) return bounds;
+    }
+    return native_candidate_caret(host);
+}
 
 class DocumentCaretEditSession final : public ITfEditSession {
 public:
@@ -1899,13 +1892,16 @@ HRESULT TextService::initialize_rendering() {
 HRESULT TextService::ensure_device_resources(SIZE surface_size) {
     surface_size.cx = std::max<LONG>(surface_size.cx, 1);
     surface_size.cy = std::max<LONG>(surface_size.cy, 1);
+    if (candidate_window_ == nullptr || d2d_factory_ == nullptr) return E_UNEXPECTED;
+    const auto dpi = static_cast<float>(std::max(GetDpiForWindow(candidate_window_), 96U));
     if (render_target_ != nullptr &&
         layered_surface_size_.cx == surface_size.cx &&
-        layered_surface_size_.cy == surface_size.cy) return S_OK;
+        layered_surface_size_.cy == surface_size.cy) {
+        render_target_->SetDpi(dpi, dpi);
+        return S_OK;
+    }
     if (render_target_ != nullptr) discard_device_resources();
-    if (candidate_window_ == nullptr || d2d_factory_ == nullptr) return E_UNEXPECTED;
 
-    const UINT dpi = std::max(GetDpiForWindow(candidate_window_), 96U);
     const D2D1_SIZE_U pixel_size = D2D1::SizeU(
         static_cast<UINT32>(surface_size.cx),
         static_cast<UINT32>(surface_size.cy));
@@ -1942,7 +1938,7 @@ HRESULT TextService::ensure_device_resources(SIZE surface_size) {
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                           D2D1_ALPHA_MODE_PREMULTIPLIED),
-        static_cast<float>(dpi), static_cast<float>(dpi));
+        dpi, dpi);
     HRESULT result = d2d_factory_->CreateDCRenderTarget(&properties, &render_target_);
     if (FAILED(result)) {
         discard_device_resources();
@@ -2491,7 +2487,8 @@ bool TextService::present_candidate_surface() noexcept {
         destination = {window_bounds.left, window_bounds.top};
     }
     POINT source{};
-    SIZE layered_size{layered_surface_size_.cx, layered_surface_size_.cy};
+    // Keep the larger DIB as an allocation cache, not as an oversized HWND.
+    SIZE layered_size = candidate_content_size_;
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     HDC screen = GetDC(nullptr);
     if (screen == nullptr) return false;
@@ -2514,13 +2511,15 @@ bool TextService::present_candidate_surface() noexcept {
     const bool shown = SetWindowPos(candidate_window_, HWND_TOPMOST, 0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
                             SWP_NOOWNERZORDER | SWP_SHOWWINDOW) != FALSE;
-    if (shown && message_window_) SetTimer(message_window_, kCandidateWindowOrderTimer, 100, nullptr);
+    if (shown && message_window_ && !candidate_order_timer_)
+        candidate_order_timer_ = SetTimer(message_window_, kCandidateWindowOrderTimer, 100, nullptr) != 0;
     return shown;
 }
 
-void TextService::maintain_candidate_window_order() noexcept {
+void TextService::maintain_candidate_window_order() {
     if (!candidate_window_ || !IsWindowVisible(candidate_window_)) {
         if (message_window_) KillTimer(message_window_, kCandidateWindowOrderTimer);
+        candidate_order_timer_ = false;
         return;
     }
     const HWND host = GetForegroundWindow();
@@ -2536,6 +2535,16 @@ void TextService::maintain_candidate_window_order() noexcept {
     if (candidate_needs_raise(candidate_window_, host)) {
         raise_candidate_windows(candidate_window_, candidate_shadow_window_);
     }
+    MONITORINFO info{sizeof(info)};
+    bool work_changed = false;
+    if (GetMonitorInfoW(candidate_placement_monitor_, &info)) {
+        const auto work = candidate_monitor_work_area(info);
+        work_changed = !EqualRect(&candidate_work_area_, &work);
+    }
+    if (work_changed || (!candidate_anchor_ && host &&
+          MonitorFromWindow(host, MONITOR_DEFAULTTONEAREST) != candidate_placement_monitor_))
+        update_candidate_placement(false);
+    poll_candidate_anchor();
 }
 
 void TextService::update_candidate_shadow() noexcept {
@@ -2570,6 +2579,25 @@ void TextService::update_candidate_shadow() noexcept {
     const int height = candidate_height + margin * 2;
     if (width <= 0 || height <= 0) return;
     POINT destination{candidate.left - margin, candidate.top - margin};
+    if (!IsRectEmpty(&candidate_work_area_)) {
+        const RECT bounds{destination.x, destination.y, destination.x + width, destination.y + height};
+        RECT visible{};
+        if (!IntersectRect(&visible, &bounds, &candidate_work_area_)) {
+            ShowWindow(candidate_shadow_window_, SW_HIDE); return;
+        }
+        const bool clipped = !EqualRect(&visible, &bounds);
+        OffsetRect(&visible, -destination.x, -destination.y);
+        if (clipped && (!candidate_shadow_clip_ || !EqualRect(&*candidate_shadow_clip_, &visible))) {
+            const auto region = CreateRectRgn(visible.left, visible.top, visible.right, visible.bottom);
+            if (!region || !SetWindowRgn(candidate_shadow_window_, region, FALSE)) {
+                if (region) DeleteObject(region);
+                ShowWindow(candidate_shadow_window_, SW_HIDE); return;
+            }
+            candidate_shadow_clip_ = visible;
+        } else if (!clipped && candidate_shadow_clip_) {
+            if (SetWindowRgn(candidate_shadow_window_, nullptr, FALSE)) candidate_shadow_clip_.reset();
+        }
+    }
     if (candidate_shadow_surface_valid_ &&
         candidate_shadow_surface_size_.cx == width &&
         candidate_shadow_surface_size_.cy == height &&
@@ -2693,9 +2721,17 @@ void TextService::update_candidate_shadow() noexcept {
     DeleteDC(memory);
 }
 
-void TextService::hide_candidate_windows() noexcept {
-    end_candidate_ui();
-    if (message_window_) KillTimer(message_window_, kCandidateWindowOrderTimer);
+void TextService::hide_candidate_windows(bool retire_ui) noexcept {
+    if (retire_ui) end_candidate_ui();
+    if (message_window_) {
+        KillTimer(message_window_, kCandidateWindowOrderTimer);
+        KillTimer(message_window_, kCandidatePositionTimer);
+    }
+    candidate_motion_timer_ = false;
+    candidate_order_timer_ = false;
+    candidate_position_motion_.reset();
+    ++candidate_anchor_ticket_;
+    candidate_anchor_probe_pending_ = false;
     if (candidate_window_ != nullptr) ShowWindow(candidate_window_, SW_HIDE);
     if (candidate_shadow_window_ != nullptr) ShowWindow(candidate_shadow_window_, SW_HIDE);
     blurred_candidate_background_.clear();
@@ -3451,6 +3487,15 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     if (message == WM_TIMER && wparam == kCandidateWindowOrderTimer && service != nullptr) {
         service->maintain_candidate_window_order(); return 0;
     }
+    if (message == WM_TIMER && wparam == kCandidatePositionTimer && service != nullptr) {
+        service->advance_candidate_position(); return 0;
+    }
+    if ((message == kCandidatePlacementChanged || message == kCandidatePlacementReflow) &&
+        service != nullptr && window == service->message_window_) {
+        if (service->candidate_window_ && IsWindowVisible(service->candidate_window_))
+            service->update_candidate_placement(message == kCandidatePlacementReflow);
+        return 0;
+    }
     if (message == WM_TIMER && wparam == kCandidateUndoTimer && service != nullptr) {
         service->poll_candidate_undo(); return 0;
     }
@@ -3536,7 +3581,7 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     if (message == WM_PAINT && service != nullptr) {
         PAINTSTRUCT paint{};
         BeginPaint(window, &paint);
-        if (window == service->candidate_window_)
+        if (window == service->candidate_window_ && IsWindowVisible(window))
             static_cast<void>(service->render_candidate_window());
         EndPaint(window, &paint);
         return 0;
@@ -3648,25 +3693,15 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     if (message == WM_SIZE && service != nullptr &&
         window == service->candidate_window_ && service->render_target_ != nullptr) {
         if (service->candidate_resize_in_progress_) return 0;
-        service->blurred_candidate_background_.clear();
-        service->discard_device_resources();
-        service->candidate_present_size_ = {
-            static_cast<LONG>(LOWORD(lparam)),
-            static_cast<LONG>(HIWORD(lparam))};
-        InvalidateRect(window, nullptr, FALSE);
+        PostMessageW(service->message_window_, kCandidatePlacementReflow, 0, 0);
         return 0;
     }
     if (message == WM_DPICHANGED && service != nullptr &&
         window == service->candidate_window_) {
-        const auto* suggested = reinterpret_cast<const RECT*>(lparam);
-        service->candidate_present_position_ = {suggested->left, suggested->top};
-        service->candidate_present_size_ = {
-            suggested->right - suggested->left,
-            suggested->bottom - suggested->top};
-        service->candidate_present_geometry_valid_ = true;
+        // The layered update can deliver this synchronously. Reflow once the
+        // frame returns; the OS's suggested bounds need not fit the work area.
         service->blurred_candidate_background_.clear();
-        service->discard_device_resources();
-        service->update_candidate_window();
+        PostMessageW(service->message_window_, kCandidatePlacementReflow, 0, 0);
         return 0;
     }
     if ((message == WM_THEMECHANGED || message == WM_SETTINGCHANGE ||
@@ -3675,7 +3710,9 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
         if (window == service->candidate_window_) {
             service->refresh_candidate_theme(true);
             service->apply_candidate_window_effects();
-            InvalidateRect(window, nullptr, FALSE);
+            if (message == WM_SETTINGCHANGE)
+                PostMessageW(service->message_window_, kCandidatePlacementReflow, 0, 0);
+            else InvalidateRect(window, nullptr, FALSE);
         }
         return 0;
     }
@@ -3683,7 +3720,7 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
         window == service->candidate_window_) {
         service->blurred_candidate_background_.clear();
         service->discard_device_resources();
-        InvalidateRect(window, nullptr, FALSE);
+        PostMessageW(service->message_window_, kCandidatePlacementReflow, 0, 0);
         return 0;
     }
     return DefWindowProcW(window, message, wparam, lparam);
@@ -5297,68 +5334,98 @@ void TextService::update_candidate_window() {
     }
     if (!publish_candidate_ui()) {
         // The TSF host owns candidate presentation in UILess mode.
-        ShowWindow(candidate_window_, SW_HIDE);
-        if(candidate_shadow_window_) ShowWindow(candidate_shadow_window_, SW_HIDE);
+        hide_candidate_windows(false);
         return;
     }
-    POINT position = candidate_anchor_;
-    if (!candidate_anchor_valid_) GetCursorPos(&position);
-    const UINT dpi = std::max(GetDpiForWindow(candidate_window_), 96U);
-    SIZE window_size = desired_candidate_window_size();
-    LONG stable_surface_width = dips_to_pixels(kCandidateWindowMaxWidthDip, dpi);
-    int x = position.x + (candidate_anchor_valid_ ? 0 : dips_to_pixels(12.0F, dpi));
-    int y = position.y + (candidate_anchor_valid_ ? dips_to_pixels(6.0F, dpi)
-                                                  : dips_to_pixels(20.0F, dpi));
+    update_candidate_placement(true);
+}
 
-    const HMONITOR monitor = MonitorFromPoint(position, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO monitor_info{sizeof(monitor_info)};
-    if (GetMonitorInfoW(monitor, &monitor_info)) {
-        const RECT& work_area = monitor_info.rcWork;
-        const int available_width = static_cast<int>(work_area.right - work_area.left) -
-                                    dips_to_pixels(16.0F, dpi);
-        const int available_height = static_cast<int>(work_area.bottom - work_area.top) -
-                                     dips_to_pixels(16.0F, dpi);
-        window_size.cx = std::min(window_size.cx, static_cast<LONG>(available_width));
-        window_size.cy = std::min(window_size.cy, static_cast<LONG>(available_height));
-        stable_surface_width = std::min(
-            stable_surface_width, static_cast<LONG>(available_width));
-        x = std::min(x, static_cast<int>(work_area.right - window_size.cx));
-        if (y + window_size.cy > work_area.bottom) {
-            y = position.y - window_size.cy - dips_to_pixels(6.0F, dpi);
-        }
-        x = std::max(x, static_cast<int>(work_area.left));
-        y = std::max(y, static_cast<int>(work_area.top));
-    }
+void TextService::update_candidate_placement(bool redraw) {
+    if (!candidate_window_ || (!redraw && !IsWindowVisible(candidate_window_))) return;
+    const HWND host = GetForegroundWindow();
+    const auto anchor = host == candidate_anchor_host_ ? candidate_anchor_ : std::nullopt;
+    const auto monitor = anchor
+        ? MonitorFromPoint({anchor->left, anchor->top}, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromWindow(host, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{sizeof(info)};
+    RECT work{};
+    if (GetMonitorInfoW(monitor, &info)) work = candidate_monitor_work_area(info);
+    else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) return;
+    if (IsRectEmpty(&work)) return;
+    const UINT dpi = std::max(GetDpiForWindow(candidate_window_), 96U);
+    const auto placement = candidate_placement(work, desired_candidate_window_size(), anchor,
+        shortcut_config_.candidate_fallback_position, dips_to_pixels(8.0F, dpi), dips_to_pixels(6.0F, dpi));
+    const bool same_work = monitor == candidate_placement_monitor_ && EqualRect(&candidate_work_area_, &work);
+    BOOL motion_enabled = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion_enabled, 0);
+    const bool animate = same_work && motion_enabled && message_window_ &&
+        candidate_present_geometry_valid_ && IsWindowVisible(candidate_window_) && !pressed_target_;
+    const auto window_size = placement.size;
     const SIZE surface_size{
-        std::max(stable_surface_width, window_size.cx), window_size.cy};
+        std::max(window_size.cx, std::min(static_cast<LONG>(dips_to_pixels(kCandidateWindowMaxWidthDip, dpi)),
+            placement.area.right - placement.area.left)), window_size.cy};
+    const auto current = constrain_candidate(candidate_present_position_, window_size, placement.area);
+    auto position = candidate_position_motion_.retarget(current, placement.position, GetTickCount64(), animate);
+    if (candidate_position_motion_.active() && !candidate_motion_timer_) {
+        candidate_motion_timer_ = SetTimer(message_window_, kCandidatePositionTimer, 15, nullptr) != 0;
+        if (!candidate_motion_timer_) {
+            candidate_position_motion_.reset(placement.position);
+            position = placement.position;
+        }
+    }
+    if (!candidate_position_motion_.active() && candidate_motion_timer_) {
+        KillTimer(message_window_, kCandidatePositionTimer);
+        candidate_motion_timer_ = false;
+    }
     const bool content_changed = !candidate_present_geometry_valid_ ||
         candidate_content_size_.cx != window_size.cx ||
         candidate_content_size_.cy != window_size.cy;
-    const bool geometry_changed = !candidate_present_geometry_valid_ ||
-        candidate_present_position_.x != x || candidate_present_position_.y != y ||
-        candidate_present_size_.cx != surface_size.cx ||
-        candidate_present_size_.cy != surface_size.cy;
-    if (geometry_changed) {
+    const bool surface_changed = !candidate_present_geometry_valid_ ||
+        candidate_present_size_.cx != surface_size.cx || candidate_present_size_.cy != surface_size.cy;
+    const bool moved = !same_candidate_position(candidate_present_position_, position);
+    if (surface_changed || !same_work || (moved && !candidate_position_motion_.active()))
         blurred_candidate_background_.clear();
-    }
-    if (geometry_changed || content_changed) {
-        candidate_present_position_ = {x, y};
-        candidate_present_size_ = surface_size;
-        candidate_content_size_ = window_size;
-        candidate_present_geometry_valid_ = true;
-    }
+    candidate_placement_monitor_ = monitor;
+    candidate_work_area_ = work;
+    candidate_motion_area_ = placement.area;
+    const auto previous_position = candidate_present_position_;
+    candidate_present_position_ = position;
+    candidate_present_size_ = surface_size;
+    candidate_content_size_ = window_size;
+    candidate_present_geometry_valid_ = true;
     candidate_present_expanded_ = candidates_expanded_;
-    // Build the complete frame in memory and atomically publish pixels and
-    // geometry. Never resize the visible layered HWND before its replacement
-    // surface is ready.
-    if (!render_candidate_window()) return;
-    // A synchronous state update may overtake a queued WM_PAINT. The frame now
-    // on screen already contains the latest snapshot, so validate that stale
-    // paint request instead of submitting the same layered bitmap twice.
-    ValidateRect(candidate_window_, nullptr);
-    // Present the shadow only after the main layered bitmap is complete, so it
-    // cannot briefly outline an empty resized surface.
+    if (redraw || content_changed || surface_changed || !same_work ||
+        (moved && candidate_theme_.background_blur_enabled && !candidate_position_motion_.active())) {
+        if (!render_candidate_window()) return;
+        ValidateRect(candidate_window_, nullptr);
+    } else if (moved && !SetWindowPos(candidate_window_, nullptr, position.x, position.y, 0, 0,
+                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE)) {
+        candidate_present_position_ = previous_position;
+        return;
+    }
     update_candidate_shadow();
+}
+
+void TextService::advance_candidate_position() {
+    if (!candidate_motion_timer_) return;
+    const bool visible = candidate_window_ && IsWindowVisible(candidate_window_) && foreground_focus_;
+    auto position = constrain_candidate(candidate_position_motion_.advance(GetTickCount64()),
+                                        candidate_content_size_, candidate_motion_area_);
+    if (!visible || !candidate_position_motion_.active()) {
+        KillTimer(message_window_, kCandidatePositionTimer);
+        candidate_motion_timer_ = false;
+    }
+    if (!visible) { candidate_position_motion_.reset(); return; }
+    if (!same_candidate_position(candidate_present_position_, position) &&
+        SetWindowPos(candidate_window_, nullptr, position.x, position.y, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE)) {
+        candidate_present_position_ = position;
+        update_candidate_shadow();
+    }
+    if (!candidate_motion_timer_ && candidate_theme_.background_blur_enabled) {
+        blurred_candidate_background_.clear();
+        InvalidateRect(candidate_window_, nullptr, FALSE);
+    }
 }
 
 void TextService::append_alt_code_digit(const unsigned digit) {
@@ -5623,8 +5690,8 @@ void TextService::scroll_unicode_categories(const float dip_delta) {
                                       wide_from_utf8(category.label)) + 18.0F);
     }
     const UINT dpi = candidate_window_ == nullptr ? 96 : GetDpiForWindow(candidate_window_);
-    // The layered HWND retains a wider transparent surface to prevent resize
-    // flicker. Only the content rectangle is the categories' actual viewport.
+    // The reusable drawing bitmap may be wider than the window. Only the
+    // visible content is the categories' viewport.
     const float content_width = !candidate_present_geometry_valid_
         ? kHorizontalPaddingDip * 2.0F +
               kUnicodeCellSizeDip * kUnicodeItemsPerRow
@@ -6025,13 +6092,79 @@ void TextService::clear_deferred_punctuation() noexcept {
 }
 
 void TextService::update_candidate_anchor(ITfContext* context) {
-    auto* session = new (std::nothrow)
-        CaretEditSession(context, &candidate_anchor_, &candidate_anchor_valid_);
-    if (session == nullptr) return;
+    if (!context) return;
+    const auto host = GetForegroundWindow();
+    auto bounds = native_candidate_caret(host);
+    auto* session = new (std::nothrow) SchemeEditSession(context, [&](TfEditCookie cookie) {
+        bounds = read_candidate_caret(context, cookie, host);
+        return S_OK;
+    });
     HRESULT session_result = E_FAIL;
-    context->RequestEditSession(client_id_, session, TF_ES_SYNC | TF_ES_READ,
-                                &session_result);
-    session->Release();
+    if (session) {
+        context->RequestEditSession(client_id_, session, TF_ES_SYNC | TF_ES_READ, &session_result);
+        session->Release();
+    }
+    if (GetForegroundWindow() == host) (void)apply_candidate_anchor(bounds, host);
+}
+
+bool TextService::apply_candidate_anchor(std::optional<RECT> bounds, HWND host) noexcept {
+    const auto now = GetTickCount64();
+    if (bounds && (!valid_candidate_anchor(*bounds) ||
+        !MonitorFromPoint({bounds->left, bounds->top}, MONITOR_DEFAULTTONULL))) bounds.reset();
+    if (bounds) {
+        candidate_anchor_stamp_ = now;
+        const bool changed = !candidate_anchor_ || !EqualRect(&*candidate_anchor_, &*bounds) ||
+            candidate_anchor_host_ != host;
+        candidate_anchor_ = *bounds;
+        candidate_anchor_host_ = host;
+        return changed;
+    }
+    if (candidate_anchor_ && (candidate_anchor_host_ != host ||
+        now - candidate_anchor_stamp_ >= kCandidateAnchorGraceMs)) {
+        candidate_anchor_.reset();
+        candidate_anchor_host_ = nullptr;
+        return true;
+    }
+    return false;
+}
+
+void TextService::poll_candidate_anchor() {
+    if (!foreground_focus_ || !thread_manager_ || !message_window_) return;
+    const auto host = GetForegroundWindow();
+    const auto use_native_if_stale = [this, host] {
+        if (candidate_anchor_ && candidate_anchor_host_ == host &&
+            GetTickCount64() - candidate_anchor_stamp_ < kCandidateAnchorGraceMs) return;
+        if (apply_candidate_anchor(native_candidate_caret(host), host)) update_candidate_placement(false);
+    };
+    if (candidate_anchor_probe_pending_) {
+        use_native_if_stale();
+        return;
+    }
+    Microsoft::WRL::ComPtr<ITfDocumentMgr> document;
+    Microsoft::WRL::ComPtr<ITfContext> context;
+    if (FAILED(thread_manager_->GetFocus(&document)) || !document ||
+        FAILED(document->GetTop(&context)) || !context) {
+        use_native_if_stale();
+        return;
+    }
+    const auto ticket = candidate_anchor_ticket_;
+    const auto generation = context_generation_;
+    candidate_anchor_probe_pending_ = true;
+    auto* edit = new (std::nothrow) SchemeEditSession(context.Get(), [this, context, ticket, generation, host](TfEditCookie cookie) {
+        if (ticket != candidate_anchor_ticket_ || generation != context_generation_ || !foreground_focus_ ||
+            GetForegroundWindow() != host || !plugin_context_is_current(context.Get())) return S_FALSE;
+        const auto bounds = read_candidate_caret(context.Get(), cookie, host);
+        if (ticket == candidate_anchor_ticket_ && generation == context_generation_ && GetForegroundWindow() == host &&
+            apply_candidate_anchor(bounds, host)) PostMessageW(message_window_, kCandidatePlacementChanged, 0, 0);
+        return S_OK;
+    }, static_cast<ITfTextInputProcessorEx*>(this), [this, ticket] {
+        if (ticket == candidate_anchor_ticket_) candidate_anchor_probe_pending_ = false;
+    });
+    HRESULT result = E_FAIL;
+    const auto status = edit ? context->RequestEditSession(client_id_, edit, TF_ES_ASYNCDONTCARE | TF_ES_READ, &result) : E_OUTOFMEMORY;
+    if (edit) edit->Release();
+    else candidate_anchor_probe_pending_ = false;
+    if (FAILED(status) || result != S_OK) use_native_if_stale();
 }
 
 void TextService::reset_learning_chain() {
@@ -6241,7 +6374,8 @@ void TextService::clear_composition(bool keep_plugin_session) {
     unicode_palette_visible_ = false;
     unicode_scroll_row_ = 0;
     unicode_category_scroll_offset_dip_ = 0.0F;
-    candidate_anchor_valid_ = false;
+    candidate_anchor_.reset();
+    candidate_anchor_host_ = nullptr;
     alt_code_preview_active_ = false;
     alt_code_digits_.clear();
     alt_code_preview_items_.clear();

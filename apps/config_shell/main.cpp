@@ -76,6 +76,8 @@ bool apply(owo::config::AppConfig& config, const std::wstring_view field,
         return parse_u32(value, config.candidate_page_size);
     if (field == L"candidate_wrap_length")
         return parse_u32(value, config.candidate_wrap_length);
+    if (field == L"candidate_fallback_position")
+        return parse_ascii(value, config.candidate_fallback_position);
     if (field == L"alt_code_preview_page_size")
         return parse_u32(value, config.alt_code_preview_page_size);
     if (field == L"user_learning_sensitivity")
@@ -396,7 +398,7 @@ int wmain(const int argc, wchar_t** argv) {
     if (command == L"set-all" &&
         (argc == 7 || argc == 13 || argc == 14 || argc == 15 || argc == 23 ||
          argc == 24 || argc == 27 || argc == 30 || argc == 32 || argc == 35 ||
-         argc == 36 || argc == 38 || argc == 39 || argc == 40 || argc == 44 || argc == 47 || argc == 48 || argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53)) {
+         argc == 36 || argc == 38 || argc == 39 || argc == 40 || argc == 44 || argc == 47 || argc == 48 || argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53 || argc == 54)) {
         owo::config::ConfigStore store;
         const auto loaded = store.load(path);
         if (!loaded.success) return 3;
@@ -459,7 +461,8 @@ int wmain(const int argc, wchar_t** argv) {
             (argc >= 50 && !apply(value, L"input_scheme_picker_enabled", argv[49])) ||
             (argc >= 51 && !apply(value, L"candidate_selection_numpad", argv[50])) ||
             (argc >= 52 && !apply(value, L"syntax_collocation_enabled", argv[51])) ||
-            (argc >= 53 && !apply(value, L"candidate_undo_enabled", argv[52]))) {
+            (argc >= 53 && !apply(value, L"candidate_undo_enabled", argv[52])) ||
+            (argc >= 54 && !apply(value, L"candidate_fallback_position", argv[53]))) {
             std::cerr << "invalid configuration value type\n";
             return 4;
         }

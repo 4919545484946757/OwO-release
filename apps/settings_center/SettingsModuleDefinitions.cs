@@ -7,6 +7,9 @@ internal static class SettingsModuleDefinitions
         new(name, capability, get, set);
 
     internal static SettingsModule[] Create() => [
+        new("candidate-placement", "general", [
+            F(nameof(SettingsSnapshot.CandidateFallbackPosition), s => s.CandidateFallbackPosition,
+                (s, v) => s with { CandidateFallbackPosition = v })]),
         new("input-scheme", "schemes", [
             F(nameof(SettingsSnapshot.InputScheme), s => s.InputScheme, (s, v) => s with { InputScheme = v }),
             F(nameof(SettingsSnapshot.InputSchemeOrder), s => s.InputSchemeOrder, (s, v) => s with { InputSchemeOrder = v })]),
