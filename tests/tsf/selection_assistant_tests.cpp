@@ -257,9 +257,45 @@ struct SelectionAssistantTestAccess {
 };
 }
 
+namespace {
+bool check_packaged_helper(const std::filesystem::path& root) {
+    const auto helper = root / L"settings" / L"OwO.Settings.exe";
+    return owo::tsf::test_selection_host_path(root / L"bin" / L"OwO.TSF.dll") == helper &&
+        owo::tsf::test_selection_host_path(root / L"bin" / L"x86" / L"OwO.TSF.dll") == helper;
+}
+
+int check_helper_layouts(const std::filesystem::path& root) {
+    const auto package = root / L"package";
+    const auto x86 = package / L"bin" / L"x86" / L"OwO.TSF.dll";
+    std::filesystem::create_directories(package / L"settings");
+    std::filesystem::create_directories(package / L"bin" / L"settings");
+    std::ofstream(package / L"bin" / L"settings" / L"OwO.Settings.exe") << "wrong helper";
+    const bool ignores_nested_helper = owo::tsf::test_selection_host_path(x86).empty();
+    std::ofstream(package / L"settings" / L"OwO.Settings.exe") << "shared helper";
+    const auto dev = root / L"build";
+    const auto dev_helper = dev / L"settings-publish" / L"win-x64" / L"OwO.Settings.exe";
+    std::filesystem::create_directories(dev_helper.parent_path());
+    std::ofstream(dev_helper) << "developer helper";
+    const bool detects_dev = owo::tsf::test_selection_host_path(dev / L"manual-deploy" / L"OwO.TSF.hash.dll") == dev_helper;
+    if (!ignores_nested_helper || !check_packaged_helper(package) || !detects_dev) {
+        std::cerr << "Incorrect selection helper resolution for installed or development layout\n";
+        return 1;
+    }
+    std::cout << "PASS x64 and x86 TIPs resolve the shared installed helper, including development fallback\n";
+    return 0;
+}
+}
+
 int wmain(int argc, wchar_t** argv) {
     const auto root=std::filesystem::temp_directory_path()/("owo-selection-test-"+std::to_string(GetCurrentProcessId()));
     if(std::filesystem::exists(root))return 90;
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--package-layout")
+        return check_packaged_helper(std::filesystem::absolute(argv[2])) ? 0 : 1;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--package-layout") {
+        const auto result = check_helper_layouts(root);
+        std::filesystem::remove_all(root);
+        return result;
+    }
     std::filesystem::create_directories(root/L"models");std::filesystem::create_directories(root/L"config");
     std::ofstream(root/L"models"/L"selection-assistant.enabled")<<"1";
     const auto config=root/L"config"/L"owo.conf";

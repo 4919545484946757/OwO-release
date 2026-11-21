@@ -7,12 +7,16 @@
 #include <string>
 #include <thread>
 #include <utility>
+#ifdef OWO_TSF_TEST_ACCESS
+#include <filesystem>
+#endif
 #include "owo/tsf/input_method_context.h"
 
 namespace owo::tsf {
 class TextService;
 inline constexpr UINT_PTR kSelectionAssistantTimer = 0x4f574f41;
 #ifdef OWO_TSF_TEST_ACCESS
+std::filesystem::path test_selection_host_path(const std::filesystem::path& module_path);
 std::pair<bool, std::wstring> test_selection_worker(const wchar_t* executable);
 #endif
 class SelectionAssistant final {

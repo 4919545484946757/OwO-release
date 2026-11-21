@@ -1427,5 +1427,7 @@ if(WIN32 AND BUILD_TESTING)
     target_compile_options(owo_selection_assistant_tests PRIVATE /W4 /permissive- /utf-8 /EHsc)
     target_link_libraries(owo_selection_assistant_tests PRIVATE owo_tsf_write owo_ipc owo_plugin owo_agent ole32 oleaut32 advapi32 uuid user32 gdi32 d2d1 dwrite dwmapi)
     add_test(NAME owo.tsf.selection_assistant COMMAND owo_selection_assistant_tests)
+    add_test(NAME owo.tsf.selection_assistant_packaged_layout
+        COMMAND owo_selection_assistant_tests --package-layout)
     set_tests_properties(owo.tsf.selection_assistant PROPERTIES TIMEOUT 30)
 endif()

@@ -147,18 +147,32 @@ std::wstring unhex(std::string_view text) {
     }
     return decode_utf8(bytes);
 }
+std::filesystem::path host_path_for_module(const std::filesystem::path& module_path) {
+    const auto directory = module_path.parent_path();
+    auto root = directory.parent_path();
+    const auto layout_name_is = [](const std::filesystem::path& path, const wchar_t* name) {
+        return CompareStringOrdinal(path.filename().c_str(), -1, name, -1, TRUE) == CSTR_EQUAL;
+    };
+    // The x86 TIP is shipped one level deeper than the x64 TIP. Both must
+    // launch the same installed settings executable, not a helper under bin.
+    if (layout_name_is(directory, L"x86") && layout_name_is(root, L"bin"))
+        root = root.parent_path();
+    for (const auto& candidate : {root / L"settings" / L"OwO.Settings.exe",
+                                  root / L"settings-publish" / L"win-x64" / L"OwO.Settings.exe"}) {
+        std::error_code error;
+        if (std::filesystem::is_regular_file(candidate, error)) return candidate;
+    }
+    return {};
+}
+
 std::filesystem::path host_path() {
     HMODULE module{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         reinterpret_cast<LPCWSTR>(&host_path), &module)) return {};
     wchar_t path[32768]{};
-    if (!GetModuleFileNameW(module, path, 32768)) return {};
-    const auto parent = std::filesystem::path(path).parent_path().parent_path();
-    for (const auto& candidate : {parent / L"settings" / L"OwO.Settings.exe", parent / L"settings-publish" / L"win-x64" / L"OwO.Settings.exe"}) {
-        std::error_code error;
-        if (std::filesystem::is_regular_file(candidate, error)) return candidate;
-    }
-    return {};
+    const auto length = GetModuleFileNameW(module, path, 32768);
+    if (length == 0 || length >= std::size(path)) return {};
+    return host_path_for_module(path);
 }
 bool transfer(HANDLE pipe, void* buffer, DWORD count, bool write, std::stop_token stop) {
     DWORD offset{};
@@ -310,6 +324,10 @@ std::pair<bool, std::wstring> request_zero_candidate(const std::string_view mode
 } // namespace
 
 #ifdef OWO_TSF_TEST_ACCESS
+std::filesystem::path test_selection_host_path(const std::filesystem::path& module_path) {
+    return host_path_for_module(module_path);
+}
+
 std::pair<bool, std::wstring> test_selection_worker(const wchar_t* executable) {
     return request(executable, "OWOTEXT1\ntranslate\n68656C6C6F\n\n46697874757265\n", {});
 }
@@ -612,9 +630,10 @@ bool SelectionAssistant::unchanged(bool write, const std::wstring& replacement) 
 }
 void SelectionAssistant::start(std::size_t index) {
     if (!unchanged(false) || !gate(L"selection-assistant.enabled")) { service_.clear_composition(); return; }
+    operation_ = index;
     const auto exe = host_path();
-    if (exe.empty()) { failed_ = true; error_ = L"找不到新版设置中心，请运行 open-owo-settings.cmd 更新"; show(); return; }
-    operation_ = index; failed_ = false; busy_ = true;
+    if (exe.empty()) { failed_ = true; error_ = L"找不到模型助手，请检查设置中心是否完整安装；原文未修改"; show(); return; }
+    failed_ = false; busy_ = true;
     const auto payload = std::string("OWOTEXT1\n") + operations[index] + '\n' + hex(selection_) + '\n' + hex(surrounding_) + '\n' + hex(application_) + '\n';
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     { std::lock_guard lock(mutex_); result_.reset(); }
