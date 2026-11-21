@@ -1,0 +1,6 @@
+{"id":"hearing","input":"tingbujiannideshengyin","expected":["听不见你的声音"],"segmentation":"ting'bu'jian'ni'de'sheng'yin"}
+{"id":"hearing-explicit","input":"ting'bu'jian'ni'de'sheng'yin","expected":["听不见你的声音"],"segmentation":"ting'bu'jian'ni'de'sheng'yin"}
+{"id":"hearing-question","input":"tingbujiannideshengyinma","expected":["听不见你的声音吗"]}
+{"id":"hearing-control","input":"tingbudaotadeshengyin","expected":["听不到他的声音","听不到她的声音"]}
+{"id":"seeing-control","input":"kanbujiannidezi","expected":["看不见你的字"]}
+{"id":"adding-control","input":"butianjia","expected":["不添加"]}

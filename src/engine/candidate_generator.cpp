@@ -2622,8 +2622,16 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
         // overlapping words to cover its isolated characters.
         if (dictionary_bridge && !stable_terminal_prefix && !dictionary_chain.back() &&
             std::all_of(dictionary_covered.begin(), dictionary_covered.end(),
-                        [](const bool covered) { return covered; }))
-            candidate.coherence_score += kMaximumBoundaryCoherenceBonus * 2;
+                        [](const bool covered) { return covered; })) {
+            // An overlap can recover a coverage gap, but must not provide
+            // more evidence than a non-overlapping chain. Otherwise splitting
+            // one syllable can manufacture mutually incompatible word edges
+            // and win on the strength of counting the same text twice.
+            const auto full_coverage_score =
+                kMaximumBoundaryCoherenceBonus * static_cast<std::int64_t>(character_count) / 2;
+            candidate.coherence_score = std::min(full_coverage_score,
+                candidate.coherence_score + kMaximumBoundaryCoherenceBonus * 2);
+        }
         candidate.score += candidate.coherence_score;
         // Only truly uncovered endings weaken the parser prior. A terminal
         // overlapping word (e.g. a verb + complement) is real evidence too.
