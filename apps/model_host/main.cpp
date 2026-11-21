@@ -2,6 +2,7 @@
 #include "owo/model/model_backend.h"
 #include "owo/model/model_assets.h"
 #include "owo/model/model_inference.h"
+#include "owo/model/stanza_backend.h"
 #ifdef OWO_HAS_ONNXRUNTIME
 #include "owo/model/onnxruntime_session.h"
 #endif
@@ -47,6 +48,7 @@ int wmain(int argc, wchar_t** wide_argv) {
     bool onnxruntime_session = false;
     std::string libime_bridge;
     std::string libime_model;
+    std::filesystem::path stanza_python, stanza_worker, stanza_models;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(arguments[index]);
         if (argument == "--fail") {
@@ -68,6 +70,12 @@ int wmain(int argc, wchar_t** wide_argv) {
             libime_bridge = arguments[++index];
         } else if (argument == "--libime-model" && index + 1 < argc) {
             libime_model = arguments[++index];
+        } else if (argument == "--stanza-python" && index + 1 < argc && stanza_python.empty()) {
+            stanza_python = wide_argv[++index];
+        } else if (argument == "--stanza-worker" && index + 1 < argc && stanza_worker.empty()) {
+            stanza_worker = wide_argv[++index];
+        } else if (argument == "--stanza-models" && index + 1 < argc && stanza_models.empty()) {
+            stanza_models = wide_argv[++index];
         } else {
             return 2;
         }
@@ -78,6 +86,16 @@ int wmain(int argc, wchar_t** wide_argv) {
         (!libime_bridge.empty() && (!asset_manifest.empty() || synthetic_session ||
                                     onnxruntime_session))) return 2;
     std::unique_ptr<owo::model::IModelBackend> backend;
+    if (!stanza_python.empty() || !stanza_worker.empty() || !stanza_models.empty()) {
+        if (!libime_bridge.empty() || !asset_manifest.empty() || stanza_python.empty() ||
+            stanza_worker.empty() || stanza_models.empty() || options.fail || options.latency.count()) return 2;
+        auto loaded = owo::model::load_stanza_backend(stanza_python, stanza_worker, stanza_models);
+        if (!loaded) {
+            std::cerr << loaded.diagnostic << '\n';
+            return 5;
+        }
+        backend = std::move(loaded.backend);
+    }
     if (!libime_bridge.empty()) {
         const auto phase_started = std::chrono::steady_clock::now();
         auto loaded = owo::model::load_libime_backend(libime_bridge, libime_model);

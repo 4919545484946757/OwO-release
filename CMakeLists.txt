@@ -152,6 +152,7 @@ endif()
 
 add_library(owo_model STATIC
     src/model/libime_backend.cpp
+    src/model/stanza_backend.cpp
     src/model/model_assets.cpp
     src/model/model_backend.cpp
     src/model/model_inference.cpp
@@ -710,6 +711,24 @@ if(BUILD_TESTING)
     target_link_libraries(owo_model_backend_tests PRIVATE owo_model)
     target_compile_features(owo_model_backend_tests PRIVATE cxx_std_20)
     add_test(NAME owo.model.backend COMMAND owo_model_backend_tests)
+    add_executable(owo_stanza_tree_tests tests/model/stanza_tree_tests.cpp)
+    target_include_directories(owo_stanza_tree_tests PRIVATE src/model)
+    target_link_libraries(owo_stanza_tree_tests PRIVATE owo_model)
+    if(MSVC)
+        target_compile_options(owo_stanza_tree_tests PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    add_test(NAME owo.model.stanza_tree COMMAND owo_stanza_tree_tests)
+    if(WIN32 AND Python3_Interpreter_FOUND)
+        add_test(NAME owo.model.stanza_worker
+            COMMAND owo_stanza_tree_tests "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/model/stanza_fixture/worker.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/model/stanza_fixture")
+    endif()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME owo.model.stanza_adapter
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/model/stanza_adapter_tests.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     if(WIN32)
         add_executable(owo_libime_context_tests tests/model/libime_context_tests.cpp)
         target_link_libraries(owo_libime_context_tests PRIVATE owo_model)

@@ -1,0 +1,39 @@
+# 全拼整句依存分析实验：Stanza
+
+这是开发模式后置排序实验，默认关闭，不随安装包分发模型或 Python。它独立于内置「句法搭配」和 RIME-LMDG，也不生成 0 号候选。
+
+[Stanford Stanza](https://stanfordnlp.github.io/stanza/pipeline.html) 简体中文 GSDSimp 流程输出分词、词性和完整 UD 依存树。OwO 将真实依存边与内置语料搭配比对，需要词对、关系和中心词方向同时匹配，允许超出原来三词间隔的依存关系。不是用“能否解析”给整句判对错：Stanza 可为不自然的候选也分配一棵树。查无证据保留原顺序，排序最多提升一组相邻的同字数候选，不能补回未生成的句子。
+
+后台只把最多 6 条、每条 4–24 个汉字且与首项同长的已有候选交给本机解析器。不会把拼音、应用名称、周围文本或用户词库传给解析器，不记录候选文本，不把结果直接上屏。进程预热一次，复用模型；超过现有排序预算、退出或依存树校验失败时，Core 保留基础候选。Windows 开发版通过 ModelHost 或隔离 CLI 使用；不替换当前智能排序默认值。
+
+## 准备与查看依存树
+
+在项目根目录运行 PowerShell（使用 Python 3.12；预留运行库和权重空间）：
+
+```powershell
+python -m venv .\build\dependencies\stanza-cpu
+$python = (Resolve-Path .\build\dependencies\stanza-cpu\Scripts\python.exe).Path
+$worker = (Resolve-Path .\tools\stanza_dependency_worker.py).Path
+$models = Join-Path (Get-Location) 'build\dependencies\stanza-cpu\assets'
+& $python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+& $python -m pip install 'stanza==1.10.1'
+& $python $worker --models $models --prepare
+& $python $worker --models $models --parse '学生已经参加会议' '他支付了这些劫匪的账单'
+```
+
+只有 `--prepare` 下载模型；部署时也可按[官方离线布局](https://stanfordnlp.github.io/stanza/download_models.html)复制已准备好的资源。请只使用可信、明确指定的 Python、脚本和权重；[官方简体中文模型卡](https://huggingface.co/stanfordnlp/stanza-zh-hans)标注 Apache-2.0，但这里不打包权重，未来发布前还需核对固定版本及各依赖的通知和许可。
+
+## 用真实候选 A/B
+
+使用现有开发 CLI 的隔离测试目录（须先 `init`），关闭学习，记录基础与重排的首选、首屏、退步数和 P95：
+
+```powershell
+& $cli --dev --root $testRoot input batch --file .\tests\engine\syntax_collocation_ab.jsonl `
+    --lexicon $lexicon --report stanza-base --check-expanded --allow-misses
+& $cli --dev --root $testRoot input batch --file .\tests\engine\syntax_collocation_ab.jsonl `
+    --lexicon $lexicon --report stanza-on --check-expanded --allow-misses `
+    --model-backend stanza --run-model --stanza-python $python --stanza-worker $worker `
+    --stanza-models $models --model-timeout-ms 150
+```
+
+已有开发 Core 也可以配套启动显式指定三个路径的 `owo_model_host.exe --stanza-python <exe> --stanza-worker <py> --stanza-models <目录>`；该实验后端与同一 ModelHost 的 libime 后端互斥。保留正常 Core 的 `--model-host` 及「智能模型排序」开关。需要测试时优先使用隔离 A/B，不自动停止本机的现有 ModelHost 或启用新后端。

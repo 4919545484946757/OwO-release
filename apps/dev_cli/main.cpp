@@ -4,6 +4,7 @@
 #include "batch_evaluation.h"
 #include "owo/agent/agent_protocol.h"
 #include "owo/model/model_backend.h"
+#include "owo/model/stanza_backend.h"
 #include "owo/model/model_protocol.h"
 #include "owo/config/config_monitor.h"
 #include "owo/config/config_paths.h"
@@ -480,6 +481,8 @@ void batch_input(Args& args, const fs::path& root) {
     const auto lmdg_model = args.get("lmdg-model");
     auto timeout = args.number("timeout-ms", 2500), model_timeout = args.number("model-timeout-ms", 100, 1000);
     auto bridge = args.get("bridge"), model_path = args.get("model"); const auto run_model = args.flag("run-model");
+    const auto stanza_python = args.get("stanza-python"), stanza_worker = args.get("stanza-worker"),
+               stanza_models = args.get("stanza-models");
     args.finish();
     require(!file.empty(), "input batch requires --file");
     require(options.mode == "parse" || options.mode == "candidates" || options.mode == "both", "mode must be parse/candidates/both");
@@ -494,9 +497,12 @@ void batch_input(Args& args, const fs::path& root) {
     std::transform(device_name.begin(), device_name.end(), device_name.begin(), [](unsigned char c) { return char(c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c); });
     const bool numbered_device = device_name.size() == 4 && (device_name.starts_with("com") || device_name.starts_with("lpt")) && device_name.back() >= '1' && device_name.back() <= '9';
     require(device_name != "con" && device_name != "prn" && device_name != "aux" && device_name != "nul" && !numbered_device, "report cannot be a Windows device name");
-    require(options.model == "base" || options.model == "mock" || options.model == "libime", "model-backend must be base/mock/libime");
-    require(options.model == "libime" || (bridge.empty() && model_path.empty() && !run_model), "only libime accepts --run-model/--bridge/--model");
+    require(options.model == "base" || options.model == "mock" || options.model == "libime" || options.model == "stanza", "model-backend must be base/mock/libime/stanza");
+    require(options.model == "libime" || (bridge.empty() && model_path.empty()), "only libime accepts --bridge/--model");
+    require(options.model == "stanza" || (stanza_python.empty() && stanza_worker.empty() && stanza_models.empty()), "only stanza accepts --stanza-* options");
+    require(!run_model || options.model == "libime" || options.model == "stanza", "this backend cannot load external model assets");
     require(options.model != "libime" || (run_model && !bridge.empty() && !model_path.empty()), "libime needs --run-model and explicit trusted --bridge/--model paths", 3);
+    require(options.model != "stanza" || (run_model && !stanza_python.empty() && !stanza_worker.empty() && !stanza_models.empty()), "stanza needs --run-model and explicit trusted --stanza-python/--stanza-worker/--stanza-models paths", 3);
     require(options.mode != "parse" || (options.model == "base" && !options.check_expanded && !options.min_top1 && !options.min_first_page && !options.min_topk && !options.max_p95_ms), "parse-only cannot evaluate candidate/model gates");
     require(lmdg_model.empty() || (options.mode != "parse" && !lexicon.empty()),
             "lmdg-model requires a candidate batch and explicit --lexicon");
@@ -521,6 +527,11 @@ void batch_input(Args& args, const fs::path& root) {
     std::unique_ptr<model::IModelBackend> backend;
     if (options.model == "mock") backend = std::make_unique<model::MockModelBackend>();
     if (options.model == "libime") { auto loaded = model::load_libime_backend(bridge, model_path); require(bool(loaded), loaded.diagnostic, 5); backend = std::move(loaded.backend); }
+    if (options.model == "stanza") {
+        auto loaded = model::load_stanza_backend(wide(stanza_python), wide(stanza_worker), wide(stanza_models));
+        require(bool(loaded), loaded.diagnostic, 5);
+        backend = std::move(loaded.backend);
+    }
     std::unique_ptr<InputSession> session;
     if (options.mode != "parse") session = std::make_unique<InputSession>(root, lexicon, timeout, backend.get(), run / L"effective.conf", use_learning, lmdg_model);
     auto asset = [hash_assets](const std::string& path) {
@@ -535,7 +546,10 @@ void batch_input(Args& args, const fs::path& root) {
     wchar_t executable[32768]{}; require(GetModuleFileNameW(nullptr, executable, 32768) > 0, "cannot identify CLI executable");
     const auto manifest = "\"protocol_version\":" + std::to_string(protocol::kProtocolVersion) + ",\"cli_asset\":" + asset(utf8(executable)) + ",\"dataset\":" + asset(file) + ",\"lexicon\":" + asset(lexicon) + ",\"lexicon_source\":" + json(lexicon.empty() ? "synthetic_fixture" : "explicit_file") + ",\"bridge\":" + asset(bridge) + ",\"model_asset\":" + asset(model_path) + ",\"learning\":" + json(use_learning ? "isolated_session" : "disabled") + ",\"effective_config\":" + json(config::serialize_config(settings.value)) + ",\"report_directory\":" + json(utf8(run.wstring())) + ",\"startup_ms\":" + std::to_string(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startup).count());
     const auto code = dev::evaluate_cases(cases, options, [&](protocol::Message message) { require(bool(session), "no candidate session", 4); return session->evaluate(std::move(message)); },
-        run, manifest + ",\"lmdg_asset\":" + asset(lmdg_model), std::cout);
+        run, manifest + ",\"lmdg_asset\":" + asset(lmdg_model) +
+            ",\"stanza_python\":" + asset(stanza_python) + ",\"stanza_worker\":" + asset(stanza_worker) +
+            ",\"stanza_resources\":" + asset(stanza_models.empty() ? std::string{} :
+                utf8((fs::path(wide(stanza_models)) / L"resources.json").wstring())), std::cout);
     if (code) throw Error(code, "batch quality gate or runtime failure; see summary", true);
 }
 
@@ -1113,8 +1127,9 @@ void help() {
            "  [--check-expanded] [--repeat 1] [--page-size 7] [--partition on|off]\n"
            "  [--format auto|jsonl|tsv] [--hash-assets]\n"
            "  [--allow-misses] [--min-top1 0.9] [--min-first-page 0.98] [--min-topk 0.99]\n"
-           "  [--max-p95-ms 50] [--use-learning] [--model-backend base|mock|libime]\n"
+           "  [--max-p95-ms 50] [--use-learning] [--model-backend base|mock|libime|stanza]\n"
            "  libime: --run-model --bridge <trusted dll> --model <lm> --model-timeout-ms 100\n"
+           "  stanza: --run-model --stanza-python <exe> --stanza-worker <script> --stanza-models <directory>\n"
            "config show|import --file <owo.conf>\n"
            "plugin inspect|install --source <folder/zip/owopkg>\n"
            "  install: --inventory <sha256> --accept-risk I_ACCEPT_PLUGIN_RISK_V1\n"
