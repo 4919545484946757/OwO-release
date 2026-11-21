@@ -4,6 +4,8 @@
 #include <filesystem>
 
 namespace owo::model {
+inline constexpr std::string_view kStanzaBackendId = "owo.stanza.zh-hans.v1";
+
 struct StanzaBackendLoadResult {
     std::unique_ptr<IModelBackend> backend;
     std::string diagnostic;

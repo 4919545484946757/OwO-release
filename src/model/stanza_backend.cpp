@@ -93,7 +93,7 @@ public:
         return read_line(hello, Clock::now() + 30s, {}) == Read::ready && hello == "OWOSYN1";
     }
 
-    [[nodiscard]] std::string_view id() const noexcept override { return "owo.stanza.zh-hans.v1"; }
+    [[nodiscard]] std::string_view id() const noexcept override { return kStanzaBackendId; }
 
     ModelResult rank(const ModelRequest& request, std::stop_token stop) override {
         const auto deadline = Clock::now() + request.timeout;

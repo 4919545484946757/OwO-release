@@ -20,6 +20,35 @@ namespace owo::ipc {
         }));
 }
 
+// Conservative rerank for an experimental syntax backend. Never run a
+// hidden-candidate recall or reapply sentence quotas on an existing page.
+inline void apply_visible_sentence_swap(const std::vector<std::string>& model_order,
+        std::vector<std::string>& visible, const std::vector<std::uint64_t>& consumed,
+        const std::vector<std::uint64_t>& groups, const std::vector<bool>& sentences,
+        const std::vector<std::uint64_t>& confidence, const std::size_t input_bytes,
+        const std::vector<std::string>& context_preferred, const std::vector<std::string>& learned) {
+    if (input_bytes == 0 || consumed.size() != visible.size() || sentences.size() < visible.size() ||
+        confidence.size() < visible.size() || (!groups.empty() && groups.size() != visible.size())) return;
+    const auto protected_text = [&](const std::string& candidate) {
+        return std::find(context_preferred.begin(), context_preferred.end(), candidate) != context_preferred.end() ||
+            std::find(learned.begin(), learned.end(), candidate) != learned.end();
+    };
+    for (std::size_t right = 1; right < visible.size(); ++right) {
+        const auto left = right - 1;
+        if (!sentences[left] || !sentences[right] || consumed[left] != input_bytes ||
+            consumed[right] != input_bytes || confidence[left] != confidence[right] ||
+            (!groups.empty() && groups[left] != groups[right]) ||
+            utf8_character_count(visible[left]) != utf8_character_count(visible[right]) ||
+            protected_text(visible[left]) || protected_text(visible[right])) continue;
+        const auto earlier = std::find(model_order.begin(), model_order.end(), visible[right]);
+        const auto later = std::find(model_order.begin(), model_order.end(), visible[left]);
+        if (later != model_order.end() && earlier < later) {
+            std::swap(visible[left], visible[right]);
+            break;
+        }
+    }
+}
+
 // Model ranking is authoritative inside one structural/confidence tier.
 // Tier boundaries remain stable:
 // whole-input phrases, then other prefixes, then single-character fallbacks.

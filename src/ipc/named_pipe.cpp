@@ -8,6 +8,7 @@
 #include "owo/diagnostics/candidate_timing.h"
 #include "owo/model/model_backend.h"
 #include "owo/model/model_protocol.h"
+#include "owo/model/stanza_backend.h"
 
 #include "owo/engine/candidate_generator.h"
 #include "owo/engine/candidate_partition.h"
@@ -1926,6 +1927,20 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                     auto update = pending.future.get();
                     if (update.type == model::ModelMessageType::rank_response &&
                         update.status == model::ModelStatus::success) {
+                        const bool visible_only = update.model_id == model::kStanzaBackendId;
+                        if (visible_only) {
+                            const auto copy_visible = [&pending](auto& output, const auto& input) {
+                                output.assign(input.begin(), input.begin() + static_cast<std::ptrdiff_t>(
+                                    std::min(pending.visible_count, input.size())));
+                            };
+                            copy_visible(response.candidates, pending.candidates);
+                            copy_visible(response.candidate_consumed, pending.candidate_consumed);
+                            copy_visible(response.candidate_groups, pending.candidate_groups);
+                            apply_visible_sentence_swap(update.candidates, response.candidates,
+                                response.candidate_consumed, response.candidate_groups,
+                                pending.generated_sentences, pending.candidate_confidence,
+                                pending.full_input_bytes, pending.contextual_preferences, pending.learned_preferences);
+                        } else {
                         apply_contextual_candidate_order(
                             update.candidates, pending.full_input_bytes,
                             pending.candidates, pending.candidate_consumed,
@@ -2020,9 +2035,11 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                             if (!response.candidate_groups.empty())
                                 response.candidate_groups.resize(pending.visible_count);
                         }
+                        }
                         if (candidate_cache.publish_model_prefix(pending.cache_key,
                             response.candidates, response.candidate_consumed, response.candidate_groups, pending.visible_count,
-                            pending.full_input_bytes, pending.abbreviation_recall, pending.sentence_recall, pending.partitioned)) {
+                            pending.full_input_bytes, !visible_only && pending.abbreviation_recall,
+                            !visible_only && pending.sentence_recall, !visible_only && pending.partitioned)) {
                             // Filtering a weak second sentence can leave one
                             // slot empty. Fill it from the same canonical tail,
                             // not by resurrecting the rejected composition.
@@ -3424,6 +3441,7 @@ int run_model_server(const wchar_t* pipe_name, model::IModelBackend& backend) {
                         << "}\n";
                     response.type = model::ModelMessageType::rank_response;
                     response.status = result.status;
+                    if (backend.id() == model::kStanzaBackendId) response.model_id = backend.id();
                     response.candidates = std::move(result.candidates);
                     response.diagnostic = std::move(result.diagnostic);
                 }

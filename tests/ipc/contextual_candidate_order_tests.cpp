@@ -8,6 +8,20 @@
 int main() {
     std::vector<std::string> ordered;
     std::vector<std::uint64_t> consumed;
+    ordered = {"学生证在参加", "学生正在参加", "学生"};
+    owo::ipc::apply_visible_sentence_swap(
+        {"学生正在参假", "学生正在参加", "学生证在参加", "学生"},
+        ordered, {16, 16, 7}, {0, 0, 1}, {true, true, false}, {0, 0, 0}, 16, {}, {});
+    if (ordered != std::vector<std::string>{"学生正在参加", "学生证在参加", "学生"}) return 51;
+    owo::ipc::apply_visible_sentence_swap(
+        {"学生证在参加", "学生正在参假", "学生正在参加", "学生"},
+        ordered, {16, 16, 7}, {0, 0, 1}, {true, true, false}, {0, 0, 0}, 16, {}, {"学生正在参加"});
+    if (ordered.front() != "学生正在参加") return 52;
+    owo::ipc::apply_visible_sentence_swap(
+        {"学生正在参假", "学生正在参加", "学生"},
+        ordered, {16, 16, 7}, {0, 0, 1}, {true, true, false}, {0, 0, 0}, 16, {}, {});
+    if (ordered != std::vector<std::string>{"学生正在参加", "学生证在参加", "学生"}) return 53;
+
     owo::ipc::apply_contextual_candidate_order(
         {"问题", "工作", "世界", "问"}, 8,
         {"工作", "世界", "问题", "问"}, {8, 8, 8, 2}, ordered, consumed);
