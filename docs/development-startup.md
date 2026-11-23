@@ -24,6 +24,16 @@ D:\0program\OwO\start-owo-dev.cmd -DisableModelHost
 脚本会检查进程路径、输入法激活状态和 Core 管道是否就绪后才报告启动成功。
 此流程会更新本机开发版注册，但不会打包或发布发行版。
 
+已有测试 Core 时，可只打开指定的设置中心发布目录，不重编、不重启 Core，也不关闭已有窗口：
+
+```powershell
+& .\scripts\open-active-settings.ps1 -PublishDirectory build\settings-publish\win-x64
+```
+
+脚本只连接当前用户、当前会话中从本工作树运行的 Core，自动沿用它的配置路径。
+添加 `-CheckOnly` 可只检查发布目录和配置路径，不打开窗口；如果指定的发布目录不完整，
+脚本会报错，不会自动打开旧版本。
+
 设置中心构建遵循 `global.json` 的 SDK 版本。若发行构建已在
 `build/dependencies/dotnet-<版本>/` 准备了对应 SDK，
 `build_settings_center.ps1` 会优先使用它；否则使用系统 `dotnet`。
