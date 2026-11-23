@@ -17,7 +17,7 @@ public sealed partial class MainPage
         ?? InputSchemeSettingsPolicy.Resolve(_configurationSchemeId);
     private bool IsHostConfigurationScope => _configurationSchemeId is "full_pinyin" or "exact_code";
     private bool UsesHostDictionary => _configurationSchemeId == "full_pinyin";
-    private bool IsSchemeScopedPage => _currentPage is "candidates" or "intelligence" or "shortcuts" or "user-lexicon";
+    private bool IsSchemeScopedPage => _currentPage is "candidates" or "intelligence" or "syntax" or "shortcuts" or "user-lexicon";
 
     private void RefreshConfigurationSchemes() {
         if (SettingsSchemeSelector is null) return;

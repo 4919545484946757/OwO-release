@@ -44,6 +44,17 @@ int main(int argc, char** argv) {
         const auto mixed_ranked = worker.backend->rank(mixed, {});
         if (mixed_ranked.status != ModelStatus::success ||
             mixed_ranked.candidates != std::vector<std::string>{"中国大陆的事", "中", "中国大路上的事"}) return 10;
+        auto blocked = request;
+        blocked.candidates.front() = "坏树测测试试";
+        blocked.stanza_same_boundary_pairs = "000";
+        const auto skipped = worker.backend->rank(blocked, {});
+        if (skipped.status != ModelStatus::success || skipped.candidates != blocked.candidates) return 11;
+        auto same_boundary = request;
+        same_boundary.candidates.erase(same_boundary.candidates.begin() + 1);
+        same_boundary.stanza_same_boundary_pairs = "01";
+        const auto permitted = worker.backend->rank(same_boundary, {});
+        if (permitted.status != ModelStatus::success ||
+            permitted.candidates != std::vector<std::string>{"中国大陆的事", "中国大路的事"}) return 12;
         auto slow = request;
         slow.candidates.front() = "超时测测试试";
         slow.timeout = 20ms;

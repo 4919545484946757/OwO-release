@@ -34,6 +34,7 @@ internal sealed record SettingsSnapshot(string InputScheme,
     public bool PinyinSymbolCompatibilityEnabled { get; init; } = true;
     public bool CandidateSelectionNumpad { get; init; }
     public bool SyntaxCollocationEnabled { get; init; }
+    public bool StanzaBoundaryComparisonEnabled { get; init; } = true;
     public bool CandidateUndoEnabled { get; init; } = true;
     public string CandidateFallbackPosition { get; init; } = "bottom-right";
     public string InputSchemeOrder { get; init; } = "";
@@ -136,6 +137,7 @@ internal sealed class ConfigShellClient
             PinyinSymbolCompatibilityEnabled = bool.Parse(values["pinyin_symbol_compatibility_enabled"]),
             CandidateSelectionNumpad = values.TryGetValue("candidate_selection_numpad", out var keypad) && bool.Parse(keypad),
             SyntaxCollocationEnabled = values.TryGetValue("syntax_collocation_enabled", out var syntax) && bool.Parse(syntax),
+            StanzaBoundaryComparisonEnabled = !values.TryGetValue("stanza_boundary_comparison_enabled", out var stanza) || bool.Parse(stanza),
             CandidateUndoEnabled = !values.TryGetValue("candidate_undo_enabled", out var undo) || bool.Parse(undo),
             CandidateFallbackPosition = values.GetValueOrDefault("candidate_fallback_position", "bottom-right"),
             PinyinPreviewLocation = values.GetValueOrDefault("pinyin_preview_location", "candidate"),
@@ -195,7 +197,8 @@ internal sealed class ConfigShellClient
                   value.CandidateSelectionNumpad.ToString().ToLowerInvariant(),
                   value.SyntaxCollocationEnabled.ToString().ToLowerInvariant(),
                   value.CandidateUndoEnabled.ToString().ToLowerInvariant(),
-                  value.CandidateFallbackPosition], cancellationToken);
+                  value.CandidateFallbackPosition,
+                  value.StanzaBoundaryComparisonEnabled.ToString().ToLowerInvariant()], cancellationToken);
 
     private static string[] SplitShortcuts(string value) =>
         value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

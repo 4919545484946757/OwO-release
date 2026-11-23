@@ -18,6 +18,11 @@ try {
     var defaults = await client.LoadDefaultsAsync();
     Check(defaults.PinyinSymbolCompatibilityEnabled, "Symbol compatibility defaults to enabled");
     Check(defaults.PinyinPreviewLocation == "candidate", "Preview defaults to candidate bar");
+    Check(defaults.StanzaBoundaryComparisonEnabled && !defaults.SyntaxCollocationEnabled,
+        "Preserve the Stanza comparison default without enabling separate collocations");
+    await client.SaveAsync(defaults with { StanzaBoundaryComparisonEnabled = false, SyntaxCollocationEnabled = true });
+    var syntax = await client.LoadAsync();
+    Check(!syntax.StanzaBoundaryComparisonEnabled && syntax.SyntaxCollocationEnabled, "Both syntax switches round trip independently");
     await client.SaveAsync(defaults with { PinyinPreviewLocation = "input" });
     Check((await client.LoadAsync()).PinyinPreviewLocation == "input", "Input-position setting round trips");
     await client.SaveAsync(defaults);
@@ -27,6 +32,9 @@ try {
     var properties = typeof(SettingsSnapshot).GetProperties();
     Check(modules.Modules.Select(m => m.Id).Distinct().Count() == modules.Modules.Count, "Unique module identity");
     Check(fields.Select(f => f.Key).Distinct().Count() == properties.Length, "Every field has exactly one owner");
+    Check(modules.PageFor(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled)) == "syntax" &&
+        modules.PageFor(nameof(SettingsSnapshot.SyntaxCollocationEnabled)) == "syntax",
+        "Both syntax settings belong to the standalone syntax page");
     var editors = new MemoryEditors();
     modules.Load(defaults, editors);
     Check(Json(modules.Capture(defaults, editors)) == Json(defaults), "All fields load/capture without loss");
@@ -105,6 +113,7 @@ try {
         ChinesePunctuationEnabled = !defaults.ChinesePunctuationEnabled, ChinesePunctuationMask = 3,
         UserLearningEnabled = !defaults.UserLearningEnabled, UserLearningSensitivity = 2,
         ModelRankingEnabled = !defaults.ModelRankingEnabled, ModelTimeoutMs = 19,
+        SyntaxCollocationEnabled = true, StanzaBoundaryComparisonEnabled = false,
         UserCompletionEnabled = !defaults.UserCompletionEnabled, UserCompletionMaxSyllables = 7,
         CorrectionShortcuts = new[] { "Ctrl+F12" } };
     foreach (var scheme in new[] { full, exact, plugin, unknown, future }) {

@@ -106,7 +106,20 @@ public:
         if (request.timeout <= 0ms) return failure(Read::timeout);
         std::vector<std::size_t> slots;
         const auto length = request.candidates.empty() ? 0 : han_length(request.candidates.front());
-        if (length >= 3) {
+        const auto& same_boundary = request.stanza_same_boundary_pairs;
+        if (length >= 3 && !same_boundary.empty()) {
+            if (same_boundary.size() == request.candidates.size())
+                for (std::size_t i = 1; i < same_boundary.size() && slots.size() < max_candidates; ++i) {
+                    if (same_boundary[i] != '1') continue;
+                    const auto left = han_length(request.candidates[i - 1]);
+                    const auto right = han_length(request.candidates[i]);
+                    if (left != right || left < 3 || (left != length && left + 1 != length && left != length + 1)) continue;
+                    const bool reuse_left = !slots.empty() && slots.back() == i - 1;
+                    if (slots.size() + (reuse_left ? 1 : 2) > max_candidates) break;
+                    if (!reuse_left) slots.push_back(i - 1);
+                    slots.push_back(i);
+                }
+        } else if (length >= 3) {
             for (std::size_t i = 0; i < request.candidates.size() && slots.size() < max_candidates; ++i) {
                 const auto other = han_length(request.candidates[i]);
                 if (other >= 3 && (other == length || other + 1 == length || other == length + 1))
@@ -158,6 +171,8 @@ public:
         constexpr std::int64_t promotion_margin = 160;
         auto ranked = request.candidates;
         for (std::size_t i = 1; i < scores.size(); ++i) {
+            if (!same_boundary.empty() &&
+                (slots[i] != slots[i - 1] + 1 || same_boundary[slots[i]] != '1')) continue;
             const auto left = han_length(request.candidates[slots[i - 1]]);
             const auto right = han_length(request.candidates[slots[i]]);
             const auto scale = static_cast<std::int64_t>((std::min)(left, right));

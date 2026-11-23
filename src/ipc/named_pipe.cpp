@@ -1557,6 +1557,8 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
             const auto runtime_config = config_monitor != nullptr
                                             ? config_monitor->snapshot()
                                             : std::shared_ptr<const config::AppConfig>{};
+            const bool stanza_cross_boundary_enabled = runtime_config == nullptr ||
+                runtime_config->stanza_boundary_comparison_enabled;
             const bool adaptive_ranking_enabled = runtime_config != nullptr &&
                 runtime_config->model_ranking_enabled;
             const bool full_pinyin_scheme = decoded.message.input_scheme.empty()
@@ -1944,6 +1946,8 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                             copy_visible(response.candidate_groups, pending.candidate_groups);
                             const auto cached = candidate_cache.peek_existing(pending.cache_key);
                             std::vector<SyntaxBoundaryPair> boundaries;
+                            if (!stanza_cross_boundary_enabled)
+                                boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
                             if (cached && cached->candidates.size() >= pending.visible_count) {
                                 const auto& rows = cached->candidates;
                                 boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
@@ -1953,10 +1957,13 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                                     if (left.text != response.candidates[i - 1] || right.text != response.candidates[i])
                                         continue;
                                     if (left.source_segments == right.source_segments ||
-                                        left.match_kind != engine::InputMatchKind::exact ||
-                                        right.match_kind != engine::InputMatchKind::exact) {
+                                        (stanza_cross_boundary_enabled &&
+                                         (left.match_kind != engine::InputMatchKind::exact ||
+                                          right.match_kind != engine::InputMatchKind::exact))) {
                                         boundaries[i] = SyntaxBoundaryPair::unchanged;
-                                    } else if (pending.syntax_boundaries_enabled && syntax_can_compare_boundaries(left,
+                                    } else if (pending.syntax_boundaries_enabled &&
+                                            stanza_cross_boundary_enabled &&
+                                            syntax_can_compare_boundaries(left,
                                             right, cached->parsed.normalized_input)) {
                                         boundaries[i] = SyntaxBoundaryPair::allowed;
                                     }
@@ -2142,6 +2149,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                 std::vector<std::uint64_t> model_hidden_groups;
                 std::vector<std::size_t> model_hidden_sources;
                 std::vector<std::size_t> model_visible_sources;
+                std::string stanza_same_boundary_pairs;
                 std::vector<std::string> contextual_preferences;
                 std::vector<std::string> learned_preferences;
                 CandidateCacheKey model_cache_key;
@@ -2926,6 +2934,18 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                         for (std::size_t index = begin; index < end; ++index)
                             append_candidate(index);
                     }
+                    if (!stanza_cross_boundary_enabled && model_metadata_prepared && !response.candidates.empty()) {
+                        stanza_same_boundary_pairs.resize(std::min(end,
+                            static_cast<std::size_t>(protocol::kMaximumCandidateCount)), '0');
+                        for (auto i = begin + 1; i < stanza_same_boundary_pairs.size(); ++i) {
+                            if (model_candidate_generated_sentence[i - 1] && model_candidate_generated_sentence[i] &&
+                                model_candidate_confidence[i - 1] == model_candidate_confidence[i] &&
+                                candidates[i - 1].source_segments == candidates[i].source_segments &&
+                                (!partitioned_layout || response.candidate_groups[i - begin - 1] ==
+                                    response.candidate_groups[i - begin]))
+                                stanza_same_boundary_pairs[i] = '1';
+                        }
+                    }
                     const auto parse_us = parse_phase_us;
                     const auto generation_us = generation_phase_us;
                     const auto total_us = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3085,6 +3105,13 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                             model_request.candidates.erase(model_request.candidates.begin() + static_cast<std::ptrdiff_t>(visible_keep),
                                 model_request.candidates.begin() + static_cast<std::ptrdiff_t>(model_visible_count));
                             model_request.candidates.resize(visible_keep + model_hidden_candidates.size());
+                            if (stanza_same_boundary_pairs.size() > visible_keep)
+                                stanza_same_boundary_pairs.resize(visible_keep);
+                        }
+                        if (!stanza_cross_boundary_enabled) {
+                            stanza_same_boundary_pairs.resize(model_request.candidates.size(), '0');
+                            model_request.diagnostic = model::kStanzaSameBoundaryMaskPrefix;
+                            model_request.diagnostic += stanza_same_boundary_pairs;
                         }
                         const std::wstring model_pipe(model_pipe_name);
                         // Only the newest composition can affect the active TSF
@@ -3156,6 +3183,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                         pending_model.sentence_recall = sentence_recall;
                         pending_model.abbreviation_recall = abbreviation_recall;
                         pending_model.syntax_boundaries_enabled = full_pinyin_scheme && !symbol_state &&
+                            stanza_cross_boundary_enabled &&
                             decoded.message.manual_breaks.empty() && decoded.message.text.find('\'') == std::string::npos;
                         pending_model.contextual_preferences =
                             std::move(contextual_preferences);
@@ -3456,6 +3484,14 @@ int run_model_server(const wchar_t* pipe_name, model::IModelBackend& backend) {
                     request.context = decoded.message.context;
                     request.candidates = decoded.message.candidates;
                     request.timeout = std::chrono::milliseconds(decoded.message.timeout_ms);
+                    std::string_view hint = decoded.message.diagnostic;
+                    if (backend.id() == model::kStanzaBackendId && hint.starts_with(model::kStanzaSameBoundaryMaskPrefix)) {
+                        hint.remove_prefix(model::kStanzaSameBoundaryMaskPrefix.size());
+                        // A malformed mask must not enable unrestricted analysis.
+                        request.stanza_same_boundary_pairs = hint.size() == request.candidates.size() &&
+                            !hint.empty() && hint.front() == '0' && hint.find_first_not_of("01") == hint.npos
+                            ? std::string(hint) : std::string(request.candidates.size(), '0');
+                    }
                     auto result = backend.rank(request, {});
                     const auto rank_us = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - rank_started).count();

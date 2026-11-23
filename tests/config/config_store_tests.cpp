@@ -64,6 +64,24 @@ int main(const int argc, char** argv) {
     auto invalid_corner = keypad;
     invalid_corner.candidate_fallback_position = "center";
     if (owo::config::validate_config(invalid_corner).ok) return 115;
+    if (!migrated_preview.value.stanza_boundary_comparison_enabled ||
+        !keypad_roundtrip.value.stanza_boundary_comparison_enabled) return 116;
+    for (const bool use_collocations : {false, true}) {
+        auto value = keypad;
+        value.syntax_collocation_enabled = use_collocations;
+        value.stanza_boundary_comparison_enabled = false;
+        auto encoded = owo::config::serialize_config(value);
+        const auto decoded = owo::config::parse_config(encoded);
+        if (!encoded.starts_with("schema_version=26\n") || !decoded.ok || decoded.value != value) return 117;
+        constexpr std::string_view flag = "stanza_boundary_comparison_enabled=false\n";
+        const auto pos = encoded.find(flag);
+        if (pos == std::string::npos) return 118;
+        auto missing = encoded;
+        missing.erase(pos, flag.size());
+        if (owo::config::parse_config(missing).ok) return 119;
+        encoded.replace(pos, flag.size(), "stanza_boundary_comparison_enabled=invalid\n");
+        if (owo::config::parse_config(encoded).ok) return 120;
+    }
     for (const bool use_syntax : {false, true}) {
         auto disabled = keypad;
         disabled.syntax_collocation_enabled = use_syntax;

@@ -1,7 +1,7 @@
 using OwO_Settings;
 
-var configurationPages = new[] { "schemes", "candidates", "intelligence", "shortcuts", "punctuation" };
-var pages = configurationPages.Concat(new[] { "general", "plugins", "user-lexicon", "plugin:example:1.0.0", "unknown" }).ToArray();
+var configurationPages = new[] { "general", "schemes", "candidates", "intelligence", "syntax", "shortcuts", "punctuation" };
+var pages = configurationPages.Concat(new[] { "plugins", "user-lexicon", "plugin:example:1.0.0", "unknown" }).ToArray();
 var checks = 0;
 foreach (var page in pages) {
     foreach (var automatic in new[] { true, false, true, false }) {

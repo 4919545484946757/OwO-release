@@ -9,6 +9,7 @@ public sealed partial class MainPage
 {
     private FrameworkElement _candidateSettingsLayout = null!;
     private FrameworkElement _learningSettingsLayout = null!;
+    private FrameworkElement _syntaxSettingsLayout = null!;
     private FrameworkElement _nativeShortcutLayout = null!;
 
     private void InitializePageLayouts()
@@ -38,10 +39,16 @@ public sealed partial class MainPage
             SettingsColumns(
                 SettingsSection("词频学习", "调整已上屏词语对后续候选的影响。", [UserLearningCard, LearningSensitivityCard], "LearningFrequencyLayout"),
                 SettingsSection("用户词补全", "控制只输入词语的一部分时，是否以及何时出现已学词语。", [UserCompletionCard, UserCompletionRangeCard], "LearningCompletionLayout")),
-            SettingsSection("候选辅助排序", "本地排序与选区大模型功能独立。", [ModelRankingCard, ModelTimeoutCard, SyntaxCollocationCard], "LearningRankingLayout"));
+            SettingsSection("候选辅助排序", "本地排序与选区大模型功能独立。", [ModelRankingCard, ModelTimeoutCard, SyntaxAnalysisEntryCard], "LearningRankingLayout"));
+        var syntaxBack = new Button { Content = "返回学习与排序" };
+        syntaxBack.Click += (_, _) => ShowPage("intelligence");
+        _syntaxSettingsLayout = SettingsStack(12, syntaxBack,
+            SettingsSection("本地词语搭配", null, [SyntaxCollocationCard], "SyntaxCollocationLayout"),
+            SettingsSection("Stanza 整句比较", null, [StanzaBoundaryComparisonCard], "StanzaBoundaryLayout"));
         NativeSettingsContent.Children.Add(InputSchemeCard);
         NativeSettingsContent.Children.Add(_candidateSettingsLayout);
         NativeSettingsContent.Children.Add(_learningSettingsLayout);
+        NativeSettingsContent.Children.Add(_syntaxSettingsLayout);
 
         // The global binding remains visible for plugin and pure keyboard
         // scopes. Everything else in the host groups is scoped by the scheme.

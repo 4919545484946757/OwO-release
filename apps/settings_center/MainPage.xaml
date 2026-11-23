@@ -406,6 +406,21 @@
                                         <ToggleSwitch x:Name="ModelRanking" Grid.Column="1" VerticalAlignment="Center" Toggled="DependentSetting_Toggled"/>
                                     </Grid>
                                 </Border>
+                                <Border x:Name="SyntaxAnalysisEntryCard" Style="{StaticResource SettingsCardStyle}">
+                                    <Button x:Name="OpenSyntaxAnalysisButton" Click="OpenSyntaxAnalysis_Click"
+                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                            Background="Transparent" BorderThickness="0" Padding="0"
+                                            AutomationProperties.Name="句法分析（测试）">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Text="句法分析（测试）" Style="{StaticResource SettingTitleStyle}"/>
+                                                <TextBlock Text="配置本地词语搭配和 Stanza 整句比较。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                            </StackPanel>
+                                            <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="12"/>
+                                        </Grid>
+                                    </Button>
+                                </Border>
                                 <Border x:Name="SyntaxCollocationCard" Style="{StaticResource SettingsCardStyle}">
                                     <Grid ColumnSpacing="16">
                                         <Grid.ColumnDefinitions>
@@ -417,6 +432,20 @@
                                             <TextBlock Text="依据本地搭配库检查主谓、动宾和定中关系，允许跨过合适的修饰成分。默认关闭，不上传输入数据。" Style="{StaticResource SettingDescriptionStyle}"/>
                                         </StackPanel>
                                         <ToggleSwitch x:Name="SyntaxCollocation" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center" Toggled="DependentSetting_Toggled"/>
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="StanzaBoundaryComparisonCard" Style="{StaticResource SettingsCardStyle}">
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3">
+                                            <TextBlock Text="比较不同拼音分割生成的整句" Style="{StaticResource SettingTitleStyle}"/>
+                                            <TextBlock Text="仅在本地 Stanza 后端已运行且智能排序开启时生效。比较已有的完整候选及其分割，不改写手动分割；关闭后仍可对同一分割内的候选排序。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="StanzaBoundaryComparison" Grid.Column="1" OnContent="开" OffContent="关"
+                                                      VerticalAlignment="Center" AutomationProperties.Name="比较不同拼音分割生成的整句"/>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="ModelTimeoutCard" Style="{StaticResource SettingsCardStyle}">

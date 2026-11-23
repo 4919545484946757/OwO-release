@@ -241,11 +241,13 @@ public sealed partial class MainPage : Page
 
     private void ShowPage(string page)
     {
+        if (page == "syntax" && !ConfigurationScheme.Supports(SettingsCapability.SyntaxCollocation))
+            page = "intelligence";
         _currentPage = page;
         DiagnosticsPage.Visibility = page == "diagnostics" ? Visibility.Visible : Visibility.Collapsed;
         (DiagnosticsPageHost.Content as CandidateDiagnosticsPage)?.SetPageActive(page == "diagnostics");
         ModelManagerPageHost.Visibility = page == "models" ? Visibility.Visible : Visibility.Collapsed;
-        var generalPage = page is "schemes" or "candidates" or "intelligence";
+        var generalPage = page is "schemes" or "candidates" or "intelligence" or "syntax";
         GeneralSettingsPage.Visibility = generalPage
             ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
         UserLexiconPageHost.Visibility = page == "user-lexicon"
@@ -268,6 +270,7 @@ public sealed partial class MainPage : Page
         SetVisibility(page == "schemes", InputSchemeCard);
         SetVisibility(page == "candidates", _candidateSettingsLayout);
         SetVisibility(page == "intelligence", _learningSettingsLayout);
+        SetVisibility(page == "syntax", _syntaxSettingsLayout);
         if (generalPage) GeneralSettingsPage.ChangeView(null, 0, null, true);
         UpdateManualSettingsActions();
         (CurrentPageTitle.Text, CurrentPageDescription.Text) = SettingsPageMetadata(page);
@@ -283,6 +286,7 @@ public sealed partial class MainPage : Page
             "candidates" => ("候选与输入", "调整候选显示、组合上屏、标点和符号预览"),
             "punctuation" => ("中文标点", "逐项选择中文格式；总开关和中英文模式仍决定是否启用"),
             "intelligence" => ("学习与排序", "管理本地词频学习、上下文排序和模型预算"),
+            "syntax" => ("句法分析（测试）", "配置本地句法搭配与 Stanza 跨分割整句比较"),
             "user-lexicon" => ("词库管理器", "搜索、导入和管理字典，或进入用户词库管理学习数据"),
             "shortcuts" => ("快捷键", "管理输入、翻页和模式切换的多组按键绑定"),
             "plugins" => ("插件管理器", "管理已安装插件、浏览官方目录并独立审核权限"),
@@ -292,11 +296,14 @@ public sealed partial class MainPage : Page
     };
 
     private void OpenDiagnostics_Click(object sender, RoutedEventArgs args) => ShowPage("diagnostics");
+    private void OpenSyntaxAnalysis_Click(object sender, RoutedEventArgs args) => ShowPage("syntax");
 
     private void SettingsNavigation_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
         if (_currentPage == "diagnostics" && args.InvokedItemContainer?.Tag is "general")
             ShowPage("general");
+        if (_currentPage == "syntax" && args.InvokedItemContainer?.Tag is "intelligence")
+            ShowPage("intelligence");
     }
 
     private static void SetVisibility(
@@ -309,7 +316,7 @@ public sealed partial class MainPage : Page
 
     private void InitializeSearchIndex()
     {
-        foreach (var page in new[] { "general", "schemes", "candidates", "punctuation", "intelligence",
+        foreach (var page in new[] { "general", "schemes", "candidates", "punctuation", "intelligence", "syntax",
             "user-lexicon", "shortcuts", "plugins", "models", "diagnostics" }) {
             var labels = SettingsPageMetadata(page);
             _baseSearchItems.Add(new SearchItem(labels.Title, labels.Description, page, IsPage: true));
@@ -349,7 +356,7 @@ public sealed partial class MainPage : Page
             "schemes" => SchemeNavigationItem,
             "candidates" => CandidateNavigationItem,
             "punctuation" => CandidateNavigationItem,
-            "intelligence" => IntelligenceNavigationItem,
+            "intelligence" or "syntax" => IntelligenceNavigationItem,
             "user-lexicon" => UserLexiconNavigationItem,
             "shortcuts" => ShortcutNavigationItem,
             "plugins" => PluginNavigationItem,

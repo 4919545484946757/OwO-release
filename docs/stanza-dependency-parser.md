@@ -37,6 +37,8 @@ $models = Join-Path (Get-Location) 'build\dependencies\stanza-cpu\assets'
 
 已有开发 Core 也可以配套启动显式指定三个路径的 `owo_model_host.exe --stanza-python <exe> --stanza-worker <py> --stanza-models <目录>`；该实验后端与同一 ModelHost 的 libime 后端互斥。保留正常 Core 的 `--model-host` 及「智能模型排序」开关。需要测试时优先使用隔离 A/B，不自动停止本机的现有 ModelHost 或启用新后端。
 
+设置中心 → 学习与排序 → 句法分析（测试）→「比较不同拼音分割生成的整句」可以独立开关跨分割比较。默认保持原实验行为；仅当本地 Stanza 已运行且智能排序开启时生效，不会自动下载或启动模型。关闭后，新 ModelHost 仍能比较同一分割下符合条件的相邻整句；不会为跨分割比较把候选送进 Stanza。页面上的「句法搭配（实验）」独立配置，不受这个开关影响。手动分隔的输入始终不能跨分割换位。
+
 跨分割专项使用 `tests/data/stanza-cross-boundaries.jsonl`；报告的 `preview` 与 `final_preview` 分别对应基础首屏与完成模型细化后的拼音预览。
 
 ## 首轮实测

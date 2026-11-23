@@ -22,12 +22,15 @@ using namespace owo;
 class HiddenFirst final : public model::IModelBackend {
 public:
     std::atomic<bool> syntax_trial{};
+    std::atomic<bool> received_blocked_boundary_hint{};
     std::string_view id() const noexcept override {
         return syntax_trial ? model::kStanzaBackendId : "owo.test.snapshot";
     }
     model::ModelResult rank(const model::ModelRequest& request, std::stop_token) override {
         auto candidates = request.candidates;
         if (syntax_trial) {
+            if (request.stanza_same_boundary_pairs.size() == candidates.size() && candidates.size() >= 2 &&
+                request.stanza_same_boundary_pairs[1] == '0') received_blocked_boundary_hint = true;
             if (candidates.size() >= 2) std::swap(candidates[0], candidates[1]);
             return {request.request_id, model::ModelStatus::success, std::move(candidates), {}};
         }
@@ -368,6 +371,37 @@ int main() {
             std::cerr << "Expanded snapshot did not reuse cross-boundary ranking and preview\n";
             ok = false;
         }
+    }
+    protocol::Message boundary_request;
+    boundary_request.type = protocol::MessageType::candidate_request;
+    boundary_request.text = "zuoanxianchang";
+    boundary_request.context = "syntax-boundary-toggle-live";
+    const auto before_toggle = send(boundary_request);
+    const auto syntax_generation = monitor.generation();
+    settings.stanza_boundary_comparison_enabled = false;
+    ok &= writer.save(settings).success && monitor.wait_for_generation(syntax_generation, 2s);
+    const auto disabled_pending = settle(before_toggle);
+    if (!before_toggle.model_pending || !same(before_toggle, disabled_pending) ||
+        before_toggle.syllables != disabled_pending.syllables) {
+        std::cerr << "In-flight Stanza update ignored the new disabled boundary setting\n";
+        ok = false;
+    }
+    const auto disabled_base = send(boundary_request);
+    const auto disabled_final = settle(disabled_base);
+    if (!disabled_base.model_pending || !same(disabled_base, disabled_final) ||
+        disabled_base.syllables != disabled_final.syllables || !backend.received_blocked_boundary_hint) {
+        std::cerr << "Disabled Stanza boundary comparison changed the leader or spelling\n";
+        ok = false;
+    }
+    const auto disabled_generation = monitor.generation();
+    settings.stanza_boundary_comparison_enabled = true;
+    ok &= writer.save(settings).success && monitor.wait_for_generation(disabled_generation, 2s);
+    const auto enabled_base = send(boundary_request);
+    const auto enabled_final = settle(enabled_base);
+    if (!enabled_base.model_pending || enabled_base.candidates.size() < 2 || enabled_final.candidates.size() < 2 ||
+        enabled_base.candidates[1] != enabled_final.candidates[0] || enabled_base.syllables == enabled_final.syllables) {
+        std::cerr << "Re-enabled Stanza comparison did not update the leader and spelling\n";
+        ok = false;
     }
     protocol::Message stop; stop.type = protocol::MessageType::shutdown_request; static_cast<void>(send(stop));
     client.reset(); server.join();

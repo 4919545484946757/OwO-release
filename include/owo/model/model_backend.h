@@ -20,6 +20,9 @@ struct ModelRequest {
     std::vector<std::string> candidates;
     std::chrono::milliseconds timeout{100};
     std::string context;
+    // Optional adjacent-pair mask: '1' allows the candidate at that index
+    // to be compared with its immediate predecessor. Stanza only.
+    std::string stanza_same_boundary_pairs{};
 };
 
 struct ModelResult {
