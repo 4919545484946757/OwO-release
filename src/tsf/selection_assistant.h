@@ -24,7 +24,7 @@ public:
     explicit SelectionAssistant(TextService& service) : service_(service) {}
     ~SelectionAssistant();
     bool active() const noexcept { return active_; }
-    bool test(ITfContext*, WPARAM);
+    bool test(ITfContext*, WPARAM, LPARAM flags = 0);
     bool key(ITfContext*, WPARAM, LPARAM flags = 0);
     void choose(std::size_t);
     void poll();
@@ -34,6 +34,7 @@ private:
 #ifdef OWO_TSF_TEST_ACCESS
     friend struct SelectionAssistantTestAccess;
 #endif
+    [[nodiscard]] bool matches_trigger(WPARAM key) const;
     void show();
     void confirm_window();
     void start(std::size_t);
@@ -46,6 +47,7 @@ private:
     Microsoft::WRL::ComPtr<ITfContext> context_;
     Microsoft::WRL::ComPtr<ITfRange> range_;
     HWND focus_{};
+    WPARAM trigger_key_{};
     std::wstring selection_, surrounding_, application_, error_;
     std::jthread worker_;
     std::mutex mutex_;

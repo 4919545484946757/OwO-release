@@ -189,6 +189,7 @@ public:
         state_->proof = {};
         state_->retry_after = 0;
         state_->geometry_until = 0;
+        state_->input_requested = false;
         ++state_->revision;
         state_->ready.notify_one();
     }
@@ -200,29 +201,12 @@ public:
         state_->proof.geometry_requested = false;
     }
     [[nodiscard]] Proof snapshot(HWND focus,DWORD pid,DWORD thread,bool candidate_geometry=false){
-        if (!focus || !pid || !thread) return {};
-        auto& state = *state_;
-        std::lock_guard lock(state.mutex);
-        const auto now=GetTickCount64();
-        if (state.wanted.focus != focus || state.wanted.pid != pid || state.wanted.thread != thread) {
-            state.wanted = {focus,pid,thread,0,++state.revision};
-            state.proof = {};
-            state.retry_after = 0;
-            state.geometry_until = 0;
-        }
-        if (candidate_geometry) state.geometry_until = now + 230;
-        const auto result = current(state.proof, focus, pid, thread, state.revision, now)
-            ? state.proof : Proof{};
-        // At most one pending refresh. A slow verifier must not be retried on
-        // every key: throttle from completion, including timeouts.
-        if ((!result.ready || (candidate_geometry && !result.geometry_requested) ||
-                now - result.captured >= 100) && !state.wanted.captured &&
-            now >= state.retry_after) {
-            state.wanted.captured = now;
-            if (!state.running && !start_worker()) state.wanted.captured = 0;
-            else state.ready.notify_one();
-        }
-        return result;
+        return update(focus,pid,thread,candidate_geometry,true);
+    }
+    // Focus prefetch does not treat unproven focus targets as active editors.
+    // Only a proven writable editor stays warm before an actual key request.
+    void prefetch(HWND focus,DWORD pid,DWORD thread){
+        (void)update(focus,pid,thread,false,false);
     }
 
     [[nodiscard]] static Proof policy(Proof target, const AccessibleEditEvidence& msaa,
@@ -237,10 +221,37 @@ public:
         return target;
     }
 private:
+    [[nodiscard]] Proof update(HWND focus,DWORD pid,DWORD thread,bool candidate_geometry,bool input_requested){
+        if (!focus || !pid || !thread) return {};
+        auto& state = *state_;
+        std::lock_guard lock(state.mutex);
+        const auto now=GetTickCount64();
+        if (state.wanted.focus != focus || state.wanted.pid != pid || state.wanted.thread != thread) {
+            state.wanted = {focus,pid,thread,0,++state.revision};
+            state.proof = {};
+            state.retry_after = 0;
+            state.geometry_until = 0;
+            state.input_requested = false;
+        }
+        state.input_requested |= input_requested;
+        if (candidate_geometry) state.geometry_until = now + 230;
+        const auto result = current(state.proof, focus, pid, thread, state.revision, now)
+            ? state.proof : Proof{};
+        // At most one pending refresh. A slow verifier must not be retried on
+        // every key: throttle from completion, including timeouts.
+        if ((!result.ready || (candidate_geometry && !result.geometry_requested) ||
+                now - result.captured >= 100) && !state.wanted.captured &&
+            now >= state.retry_after) {
+            state.wanted.captured = now;
+            if (!state.running && !start_worker()) state.wanted.captured = 0;
+            else state.ready.notify_one();
+        }
+        return result;
+    }
     struct State {
         std::mutex mutex;
         std::condition_variable ready;
-        bool stopping{}, running{};
+        bool stopping{}, running{}, input_requested{};
         Proof wanted{}, proof{};
         ULONGLONG revision{}, retry_after{}, geometry_until{}, geometry_revision{};
         Probe test_probe{};
@@ -337,7 +348,8 @@ private:
                 // typing. Never keep polling an unproven or protected one.
                 const bool warm = current(state.proof,state.wanted.focus,state.wanted.pid,
                     state.wanted.thread,revision,now) && state.proof.ready &&
-                    (state.proof.access.decision==Decision::allowed || state.proof.allow_scope_fallback);
+                    (state.proof.access.decision==Decision::allowed ||
+                     (state.input_requested && state.proof.allow_scope_fallback));
                 const auto delay = warm ? 100 - (std::min)(now - state.proof.captured, 80ULL) : 300;
                 const bool changed = state.ready.wait_for(lock,std::chrono::milliseconds(delay),
                     [&]{return state.stopping || state.revision!=revision || state.wanted.captured;});

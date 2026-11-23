@@ -281,6 +281,22 @@ ConfigValidationResult validate_config(const AppConfig& value) {
         !valid_list(value.punctuation_shortcut_enabled, value.punctuation_shortcuts) ||
         !valid_list(value.separator_shortcut_enabled, value.separator_shortcuts))
         return {false, "shortcut list must contain canonical key or modifier combinations"};
+    if (!valid_list(true, value.selection_assistant_shortcuts))
+        return {false, "selection assistant shortcut requires a canonical primary key"};
+    std::set<std::string_view> selection_shortcuts;
+    for (const std::string_view shortcut : value.selection_assistant_shortcuts) {
+        const auto separator = shortcut.rfind('+');
+        const auto primary = separator == shortcut.npos ? shortcut : shortcut.substr(separator + 1);
+        if (!valid_primary_shortcut_key(primary) || (primary.size() > 1 && primary.starts_with("F0")))
+            return {false, "selection assistant shortcut requires a non-modifier key"};
+        if (!selection_shortcuts.insert(shortcut).second)
+            return {false, "selection assistant shortcuts must be unique"};
+        // Undo must always reach the host editor. Configured Ctrl+Space is
+        // intercepted by the global input-scheme gesture before this action.
+        if (shortcut == "Ctrl+Z" || (shortcut == "Ctrl+Space" && value.language_shortcut_enabled &&
+            std::ranges::find(value.language_shortcuts, shortcut) != value.language_shortcuts.end()))
+            return {false, "selection assistant shortcut is reserved for Undo or input-scheme switching"};
+    }
     if (value.separator_shortcut_enabled && value.punctuation_shortcut_enabled)
         for (const auto& key : value.separator_shortcuts)
             if (std::find(value.punctuation_shortcuts.begin(), value.punctuation_shortcuts.end(), key) != value.punctuation_shortcuts.end())
@@ -392,7 +408,7 @@ ConfigParseResult parse_config(const std::string_view utf8) {
                                (version >= 19 ? 1 : 0) + (version >= 20 ? 1 : 0) +
                                (version >= 21 ? 1 : 0) + (version >= 22 ? 1 : 0) +
                                (version >= 23 ? 1 : 0) + (version >= 24 ? 1 : 0) + (version >= 25 ? 1 : 0) +
-                               (version >= 26 ? 1 : 0) + (version >= 27 ? 1 : 0);
+                               (version >= 26 ? 1 : 0) + (version >= 27 ? 1 : 0) + (version >= 28 ? 1 : 0);
     if (fields.size() != expected_size)
         return {false, {}, "configuration fields are missing or unknown"};
     for (const auto key : base_required)
@@ -462,6 +478,9 @@ ConfigParseResult parse_config(const std::string_view utf8) {
     if (version >= 27 && (!fields.contains("stanza_enabled") ||
         !parse_bool(fields["stanza_enabled"], value.stanza_enabled)))
         return {false, {}, "stanza_enabled is missing or invalid"};
+    if (version >= 28 && (!fields.contains("selection_assistant_shortcut") ||
+        !parse_shortcut_list(fields["selection_assistant_shortcut"], value.selection_assistant_shortcuts)))
+        return {false, {}, "selection_assistant_shortcut is missing or invalid"};
     if (version >= 19) {
         if (!fields.contains("pinyin_preview_location"))
             return {false, {}, "pinyin_preview_location is missing"};
@@ -650,7 +669,9 @@ ConfigParseResult parse_config(const std::string_view utf8) {
 
 std::string serialize_config(const AppConfig& value) {
     if (!validate_config(value).ok) return {};
-    const auto version = value.stanza_enabled ? 27U :
+    const bool custom_selection_shortcut = value.selection_assistant_shortcuts.size() != 1 ||
+        value.selection_assistant_shortcuts.front() != "V";
+    const auto version = custom_selection_shortcut ? 28U : value.stanza_enabled ? 27U :
         !value.stanza_boundary_comparison_enabled ? 26U :
         value.candidate_fallback_position != "bottom-right" ? 25U :
         !value.candidate_undo_enabled ? 24U : value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :
@@ -669,6 +690,7 @@ std::string serialize_config(const AppConfig& value) {
            (version >= 26 ? std::string("\nstanza_boundary_comparison_enabled=") +
                (value.stanza_boundary_comparison_enabled ? "true" : "false") : "") +
            (version >= 27 ? std::string("\nstanza_enabled=") + (value.stanza_enabled ? "true" : "false") : "") +
+           (version >= 28 ? "\nselection_assistant_shortcut=" + serialize_shortcut_list(value.selection_assistant_shortcuts) : "") +
            "\ncandidate_page_size=" + std::to_string(value.candidate_page_size) +
            "\ncandidate_wrap_length=" + std::to_string(value.candidate_wrap_length) +
            "\npinyin_preview_location=" + value.pinyin_preview_location +

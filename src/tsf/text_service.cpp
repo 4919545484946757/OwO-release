@@ -109,6 +109,7 @@ constexpr UINT_PTR kPinyinCursorHoldTimer = 0x4f5c;
 constexpr UINT kPinyinCursorHoldPollMs = 15;
 constexpr UINT kCandidatePlacementChanged = WM_APP + 10;
 constexpr UINT kCandidatePlacementReflow = WM_APP + 11;
+constexpr UINT kFocusedEditPrefetch = WM_APP + 12;
 constexpr ULONGLONG kCandidateAnchorGraceMs = 280;
 constexpr UINT kPluginCommitReady = WM_APP + 6;
 constexpr UINT kInlinePreeditChanged = WM_APP + 7;
@@ -1088,6 +1089,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* thread_manager,
     try {context_verifier_=std::make_unique<compatibility::UiaTextVerifier>();}
     catch(...){Deactivate();return E_OUTOFMEMORY;}
     compatibility::current_text_verifier=context_verifier_.get();
+    queue_focused_edit_prefetch();
     return S_OK;
 }
 
@@ -1170,6 +1172,7 @@ HRESULT TextService::OnSetFocus(const BOOL foreground) {
     } else {
         sync_scheme_keyboard_hook();
         if (!had_focus) rotate_agent_context();
+        queue_focused_edit_prefetch();
         if (has_composition()) update_candidate_window();
     }
     return S_OK;
@@ -1216,6 +1219,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* document_manager,
     foreground_focus_ = document_manager != nullptr;
     sync_scheme_keyboard_hook();
     if(context_verifier_)context_verifier_->invalidate();
+    queue_focused_edit_prefetch();
     return S_OK;
 }
 
@@ -1228,6 +1232,7 @@ HRESULT TextService::OnPushContext(ITfContext*) {
     recent_language_context_.clear();
     recent_language_input_.clear();
     rotate_agent_context();
+    queue_focused_edit_prefetch();
     return S_OK;
 }
 
@@ -1247,6 +1252,7 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
     recent_language_context_.clear();
     recent_language_input_.clear();
     rotate_agent_context();
+    queue_focused_edit_prefetch();
     return S_OK;
 }
 
@@ -1254,6 +1260,7 @@ HRESULT TextService::OnSetThreadFocus() {
     foreground_focus_ = true;
     sync_scheme_keyboard_hook();
     if (agent_context_id_.empty()) rotate_agent_context();
+    queue_focused_edit_prefetch();
     if (has_composition()) update_candidate_window();
     return S_OK;
 }
@@ -1374,7 +1381,7 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags
     if (agent_trust_pending_ && !command_modifier_down() && !key_down(VK_SHIFT) &&
         (key == '1' || key == '2' || key == VK_ESCAPE ||
         key == VK_SPACE || key == VK_RETURN)) { *eaten = TRUE; return S_OK; }
-    if (selection_assistant_.test(context, key)) { *eaten = TRUE; return S_OK; }
+    if (selection_assistant_.test(context, key, flags)) { *eaten = TRUE; return S_OK; }
     if (selection_assistant_.active() && !(is_control_key(key) && scheme_picker_binding_enabled())) clear_composition();
     *eaten = (plugin_scheme_selected() ? plugin_should_eat_key(context, key, flags)
                                      : should_eat_key(key)) ? TRUE : FALSE;
@@ -1854,6 +1861,7 @@ HRESULT TextService::initialize_windows() {
 }
 
 void TextService::destroy_windows() noexcept {
+    focused_edit_prefetch_queued_ = false;
     cancel_pinyin_cursor_hold();
     cancel_scheme_picker();
     if (scheme_picker_window_) DestroyWindow(std::exchange(scheme_picker_window_, nullptr));
@@ -3517,6 +3525,11 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
         service != nullptr && window == service->message_window_) {
         if (service->candidate_window_ && IsWindowVisible(service->candidate_window_))
             service->update_candidate_placement(message == kCandidatePlacementReflow);
+        return 0;
+    }
+    if (message == kFocusedEditPrefetch && service != nullptr && window == service->message_window_) {
+        service->focused_edit_prefetch_queued_ = false;
+        service->prefetch_focused_edit_metadata();
         return 0;
     }
     if (message == WM_TIMER && wparam == kCandidateUndoTimer && service != nullptr) {
@@ -7354,6 +7367,37 @@ bool scheme_selection_matches(ITfContext* context, TfEditCookie cookie, ITfRange
 
 bool TextService::plugin_scheme_selected() const noexcept {
     return config::is_plugin_input_scheme(shortcut_config_.input_scheme);
+}
+
+void TextService::prefetch_focused_edit_metadata() {
+    if (!context_verifier_ || !foreground_focus_ || !thread_manager_) return;
+    // Do not ask a text store for a lock or call its accessibility provider
+    // from a focus callback. Verify native focus and let the bounded worker
+    // fetch metadata as soon as this thread returns to the host.
+    GUITHREADINFO info{sizeof(info)};
+    const auto thread = GetCurrentThreadId();
+    const auto foreground = edit_foreground_window();
+    DWORD pid{};
+    if (!foreground || !GetGUIThreadInfo(thread, &info) || !info.hwndFocus ||
+        GetWindowThreadProcessId(info.hwndFocus, &pid) != thread || pid != GetCurrentProcessId() ||
+        GetAncestor(info.hwndFocus, GA_ROOT) != foreground ||
+        !IsWindowEnabled(info.hwndFocus) || !IsWindowEnabled(foreground)) return;
+    if (compatibility::inspect_native_edit(info.hwndFocus, info.hwndFocus, pid, thread).decision !=
+        compatibility::Decision::unknown) return;
+    Microsoft::WRL::ComPtr<ITfDocumentMgr> document;
+    Microsoft::WRL::ComPtr<ITfContext> context;
+    if (FAILED(thread_manager_->GetFocus(&document)) || !document ||
+        FAILED(document->GetTop(&context)) || !context) return;
+    context_verifier_->prefetch(info.hwndFocus, pid, thread);
+}
+
+void TextService::queue_focused_edit_prefetch() {
+    if (!context_verifier_ || !foreground_focus_) return;
+    prefetch_focused_edit_metadata();
+    // A framework can report its TSF focus before the native child HWND
+    // switches. Recheck on the next message turn, coalescing focus callbacks.
+    if (message_window_ && !focused_edit_prefetch_queued_)
+        focused_edit_prefetch_queued_ = PostMessageW(message_window_, kFocusedEditPrefetch, 0, 0) != FALSE;
 }
 
 bool TextService::plugin_context_is_current(ITfContext* context) const {

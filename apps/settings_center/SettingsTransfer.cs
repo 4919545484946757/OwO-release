@@ -133,7 +133,7 @@ internal static class SettingsTransfer
             value.RawInputShortcuts, value.CursorLeftShortcuts, value.CursorRightShortcuts,
             value.PreviousPageShortcuts, value.NextPageShortcuts, value.PunctuationShortcuts,
             value.TextNavigationShortcuts, value.ExpandedPreviousPageShortcuts, value.ExpandedNextPageShortcuts,
-            value.SeparatorShortcuts];
+            value.SeparatorShortcuts, value.SelectionAssistantShortcuts];
         foreach (var group in groups) {
             if (group.Count > 16 || group.Any(key => string.IsNullOrWhiteSpace(key) ||
                 key.Length > 128 || key.Contains(';') || key.Any(char.IsControl)))

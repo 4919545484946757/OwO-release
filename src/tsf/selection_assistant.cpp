@@ -51,9 +51,13 @@ bool gate(const wchar_t* name) {
     const auto attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
-bool trigger(WPARAM key) {
-    return key == 'V' && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0 &&
-        GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0;
+bool key_repeated(LPARAM flags) noexcept {
+    return (static_cast<ULONG_PTR>(flags) & (1ULL << 30)) != 0;
+}
+bool unmodified_action(WPARAM key) noexcept {
+    return (key == VK_SPACE || (key >= '1' && key <= '4') || (key >= VK_NUMPAD1 && key <= VK_NUMPAD4)) &&
+        GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
+        GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0;
 }
 HWND focus() { GUITHREADINFO info{sizeof(info)}; return GetGUIThreadInfo(GetCurrentThreadId(), &info) ? info.hwndFocus : nullptr; }
 struct Snapshot {
@@ -533,30 +537,41 @@ HRESULT ZeroCandidate::choose(ITfContext* expected) {
 }
 
 SelectionAssistant::~SelectionAssistant() { cancel(); }
-bool SelectionAssistant::test(ITfContext* context, WPARAM key) {
-    if (active_) return key == VK_ESCAPE || ((GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 &&
-        GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0) &&
-        (key == VK_SPACE || key == 'V' || (key >= '1' && key <= '4') || (key >= VK_NUMPAD1 && key <= VK_NUMPAD4)));
-    return trigger(key) && !service_.has_composition() && gate(L"selection-assistant.enabled") &&
+bool SelectionAssistant::matches_trigger(WPARAM key) const {
+    const auto& bindings = service_.shortcut_config_.selection_assistant_shortcuts;
+    if (key != 'V' && bindings.size() == 1 && bindings.front() == "V") return false;
+    return GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0 &&
+        service_.shortcut_matches(bindings, key);
+}
+bool SelectionAssistant::test(ITfContext* context, WPARAM key, LPARAM flags) {
+    if (active_) return key == VK_ESCAPE || (key == trigger_key_ && key_repeated(flags)) ||
+        unmodified_action(key) || matches_trigger(key);
+    return !key_repeated(flags) && matches_trigger(key) && !service_.has_composition() &&
+        focus() && gate(L"selection-assistant.enabled") &&
         service_.plugin_context_is_current(context) && capture(context, service_.client_id_, false, true).has_value();
 }
 bool SelectionAssistant::key(ITfContext* context, WPARAM key, LPARAM flags) {
     if (active_) {
-        if (!test(context, key)) { service_.clear_composition(); return false; }
-        if (key == 'V') return true; // Suppress auto-repeat of the trigger.
+        if (!test(context, key, flags)) { service_.clear_composition(); return false; }
+        if (key == trigger_key_ && key_repeated(flags)) return true;
         if (key == VK_ESCAPE) { service_.clear_composition(); return true; }
-        if ((static_cast<ULONG_PTR>(flags) & (1ULL << 30)) != 0) return true; // Trust and action need distinct presses.
-        if (awaiting_trust_ && key == VK_SPACE) return true; // Never accept by default.
-        if (key >= VK_NUMPAD1 && key <= VK_NUMPAD4) { choose(key - VK_NUMPAD1); return true; }
-        if (key == VK_SPACE || (key >= '1' && key <= '4')) { choose(key == VK_SPACE ? 0 : key - '1'); return true; }
-        service_.clear_composition(); return false;
+        if (key_repeated(flags)) return true; // Trust and actions need distinct presses.
+        if (unmodified_action(key)) {
+            if (awaiting_trust_ && key == VK_SPACE) return true; // Never accept by default.
+            const auto index = key == VK_SPACE ? 0U : key >= VK_NUMPAD1 ? key - VK_NUMPAD1 : key - '1';
+            choose(index);
+        }
+        return true; // Pressing a non-action binding again leaves the menu open.
     }
-    if (!trigger(key) || service_.has_composition() || !gate(L"selection-assistant.enabled") ||
+    if (key_repeated(flags) || !matches_trigger(key) || service_.has_composition() || !gate(L"selection-assistant.enabled") ||
         !service_.plugin_context_is_current(context)) return false;
+    const auto selected_focus = focus();
+    if (!selected_focus) return false;
     auto selected = capture(context, service_.client_id_, gate(L"context.enabled"));
-    if (!selected || !focus()) return false;
+    if (!selected || focus() != selected_focus) return false;
     service_.clear_composition(); // Invalidate any late ordinary-candidate update.
-    context_ = context; range_ = selected->range; selection_ = std::move(selected->text); surrounding_ = std::move(selected->context); focus_ = focus();
+    context_ = context; range_ = selected->range; selection_ = std::move(selected->text); surrounding_ = std::move(selected->context);
+    focus_ = selected_focus; trigger_key_ = key;
     awaiting_trust_ = selected->needs_trust;
     if (awaiting_trust_) trust_window_ = selected->window;
     wchar_t executable[32768]{};
@@ -661,6 +676,7 @@ void SelectionAssistant::poll() {
 }
 void SelectionAssistant::cancel() {
     active_ = false; busy_ = false; failed_ = false;
+    trigger_key_ = 0;
     if (service_.message_window_) KillTimer(service_.message_window_, kSelectionAssistantTimer);
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     { std::lock_guard lock(mutex_); result_.reset(); }

@@ -108,6 +108,31 @@ int main(const int argc, char** argv) {
         encoded.replace(pos, flag.size(), "stanza_enabled=invalid\n");
         if (owo::config::parse_config(encoded).ok) return 126;
     }
+    if (migrated_preview.value.selection_assistant_shortcuts != std::vector<std::string>{"V"} ||
+        keypad_roundtrip.value.selection_assistant_shortcuts != std::vector<std::string>{"V"}) return 134;
+    {
+        auto selection = preview;
+        selection.stanza_enabled = true;
+        selection.selection_assistant_shortcuts = {"Ctrl+Shift+V", "F8"};
+        auto encoded = owo::config::serialize_config(selection);
+        const auto roundtrip = owo::config::parse_config(encoded);
+        constexpr std::string_view field = "selection_assistant_shortcut=Ctrl+Shift+V;F8\n";
+        if (!encoded.starts_with("schema_version=28\n") || !roundtrip.ok || roundtrip.value != selection ||
+            encoded.find(field) == std::string::npos) return 135;
+        encoded.erase(encoded.find(field), field.size());
+        if (owo::config::parse_config(encoded).ok) return 136;
+        for (const auto& binding : {std::vector<std::string>{}, std::vector<std::string>{"Alt"},
+                std::vector<std::string>{"Ctrl+Shift"}, std::vector<std::string>{"Shift+Ctrl+V"},
+                std::vector<std::string>{"V", "V"}, std::vector<std::string>{"Win+V"},
+                std::vector<std::string>{"Ctrl+Z"}, std::vector<std::string>{"Ctrl+Space"},
+                std::vector<std::string>{"F01"}}) {
+            selection.selection_assistant_shortcuts = binding;
+            if (owo::config::validate_config(selection).ok) return 137;
+        }
+        selection.selection_assistant_shortcuts = {"Ctrl+Space"};
+        selection.language_shortcut_enabled = false;
+        if (!owo::config::validate_config(selection).ok) return 138;
+    }
     for (const bool use_syntax : {false, true}) {
         auto disabled = keypad;
         disabled.syntax_collocation_enabled = use_syntax;

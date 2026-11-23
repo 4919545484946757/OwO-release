@@ -22,7 +22,11 @@ var input = new TextAssistantInput("polish", "测试文字", "附近测试文字
 if (args.Length == 2 && args[0] == "--seed-ui") {
     var fixture = Path.GetFullPath(args[1]);
     if (!Path.GetFileName(fixture).StartsWith("model-manager-ui-", StringComparison.Ordinal)) throw new ArgumentException("Use an isolated UI fixture directory.");
-    new ModelManagerStore(Path.Combine(fixture, "models")).Save(settings with { Enabled = false, PrivacyConsent = false });
+    var alternative = profile with { Id = Guid.NewGuid().ToString("N"), Name = "Fixture alternate", Model = "test-model-alternate" };
+    var disabled = profile with { Id = Guid.NewGuid().ToString("N"), Name = "Fixture disabled", Model = "test-model-disabled", Enabled = false };
+    new ModelManagerStore(Path.Combine(fixture, "models")).Save(settings with {
+        Profiles = [profile, alternative, disabled], Enabled = false, PrivacyConsent = false
+    });
     Console.WriteLine("Seeded synthetic model configuration; no API request.");
     return;
 }

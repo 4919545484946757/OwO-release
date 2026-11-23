@@ -32,7 +32,8 @@ public sealed partial class MainPage : Page
                                      Microsoft.UI.Xaml.FrameworkElement? Target = null,
                                      string? PluginField = null,
                                      SettingsCapability Capability = SettingsCapability.None,
-                                     bool IsPage = false, string? Owner = null)
+                                     bool IsPage = false, string? Owner = null,
+                                     string? ModelFeature = null)
     {
         internal SearchTerm Term => new(Title, Detail, Owner ?? SettingsPageMetadata(Page).Title,
             Page.StartsWith("plugin:", StringComparison.Ordinal) ? SearchArea.Plugin :
@@ -110,7 +111,8 @@ public sealed partial class MainPage : Page
         _hostDictionaries = new DictionaryManager(ShowStatus, _windowDownloads.Start);
         UserLexiconPageHost.Content = _hostDictionaries;
         ModelManagerPageHost.Content = new ModelManagerPage(_client.ConfigPath, ShowStatus,
-            (name, token) => _windowDownloads.Start(name, token, TimeSpan.FromMinutes(45)));
+            (name, token) => _windowDownloads.Start(name, token, TimeSpan.FromMinutes(45)),
+            CreateSelectionAssistantShortcutEditor());
         DiagnosticsPageHost.Content = new CandidateDiagnosticsPage(ShowStatus);
         PluginDiscoveryHost.Content = new PluginDiscoveryView(InstallPluginSourceAsync, () => PluginTabs.SelectedItem = InstalledPluginsTab, ShowStatus, _windowDownloads.Start,
             (Microsoft.UI.Xaml.Style)Resources["PluginCardBackingStyle"]);
@@ -135,7 +137,7 @@ public sealed partial class MainPage : Page
             await LoadConfigAsync();
             await LoadPluginsAsync();
         };
-        Unloaded += (_, _) => { StopShortcutCaptureHook(); _statusExpiry.Stop(); _windowDownloads.Close();
+        Unloaded += (_, _) => { CancelShortcutCapture(); _statusExpiry.Stop(); _windowDownloads.Close();
             (DiagnosticsPageHost.Content as CandidateDiagnosticsPage)?.Close(); };
     }
 
@@ -243,6 +245,7 @@ public sealed partial class MainPage : Page
     {
         if (page == "syntax" && !ConfigurationScheme.Supports(SettingsCapability.SyntaxCollocation))
             page = "intelligence";
+        if (_currentPage != page) CancelShortcutCapture();
         _currentPage = page;
         DiagnosticsPage.Visibility = page == "diagnostics" ? Visibility.Visible : Visibility.Collapsed;
         (DiagnosticsPageHost.Content as CandidateDiagnosticsPage)?.SetPageActive(page == "diagnostics");
@@ -290,7 +293,7 @@ public sealed partial class MainPage : Page
             "user-lexicon" => ("词库管理器", "搜索、导入和管理字典，或进入用户词库管理学习数据"),
             "shortcuts" => ("快捷键", "管理输入、翻页和模式切换的多组按键绑定"),
             "plugins" => ("插件管理器", "管理已安装插件、浏览官方目录并独立审核权限"),
-            "models" => ("模型管理器", "管理模型 API、0 号候选和选区翻译、润色、代码纠错等功能"),
+            "models" => ("模型管理器", "管理在线 API、本地模型和使用模型的输入功能"),
             "diagnostics" => ("调试与性能", "本地测量候选生成全链路，定位排队、搜索、模型与界面耗时"),
             _ => ("输入方案", "选择编码方案并查看当前方案能力"),
     };
@@ -304,6 +307,8 @@ public sealed partial class MainPage : Page
             ShowPage("general");
         if (_currentPage == "syntax" && args.InvokedItemContainer?.Tag is "intelligence")
             ShowPage("intelligence");
+        if (_currentPage == "models" && args.InvokedItemContainer?.Tag is "models")
+            (ModelManagerPageHost.Content as ModelManagerPage)?.OpenOverview();
     }
 
     private static void SetVisibility(
@@ -340,6 +345,10 @@ public sealed partial class MainPage : Page
         Add("用户词库", "字典 搜索 编辑 新增 删除 清除 导入 导出 Gboard Rime CSV TSV 词频", "user-lexicon", UserLexiconPageHost);
         Add("调试与性能 · 候选生成计时", "调试 性能 速度 延迟 阻塞 IPC Core TSF 模型 解析 P50 P95 报告", "diagnostics", DiagnosticsPageHost);
         Add("下载与更新插件", "在线 发现 搜索 插件 安装 权限 卸载 恢复", "plugins", PluginSection);
+        _baseSearchItems.Add(new("V 模式设置", "在输入位置调用模型 选区 快捷键 翻译 润色 代码纠错 内容生成",
+            "models", IsPage: true, ModelFeature: "selection-assistant"));
+        _baseSearchItems.Add(new("0 号候选设置", "零号候选 模型 选优 生成方式",
+            "models", IsPage: true, ModelFeature: "zero-candidate"));
     }
 
     private async Task NavigateToSearchItemAsync(SearchItem item)
@@ -364,6 +373,13 @@ public sealed partial class MainPage : Page
             _ => SchemeNavigationItem,
         };
         ShowPage(item.Page);
+        if (item.Page == "models" && ModelManagerPageHost.Content is ModelManagerPage models) {
+            switch (item.ModelFeature) {
+                case "selection-assistant": models.OpenSelectionAssistantSettings(); break;
+                case "zero-candidate": models.OpenZeroCandidateSettings(); break;
+                default: models.OpenOverview(); break;
+            }
+        }
         if (!ConfigurationScheme.Supports(item.Capability))
             ShowStatus("当前输入方案不支持此功能，原配置已保留；切换受支持的方案后可编辑。", InfoBarSeverity.Informational);
         if (item.Target is not null) DispatcherQueue.TryEnqueue(() => {

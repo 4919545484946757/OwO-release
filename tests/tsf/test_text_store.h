@@ -13,6 +13,7 @@ inline constexpr GUID kTestInputScopeProperty{0x1713dd5a,0x68e7,0x4a5b,{0x9a,0xf
 
 class TestInputScope final : public ITfInputScope {
 public:
+    explicit TestInputScope(InputScope scope = IS_DEFAULT) : scope_(scope) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
         *out = nullptr; if (id != IID_IUnknown && id != __uuidof(ITfInputScope)) return E_NOINTERFACE;
         *out = static_cast<ITfInputScope*>(this); AddRef(); return S_OK;
@@ -21,7 +22,7 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { auto n = --refs_; if (!n) delete this; return n; }
     HRESULT STDMETHODCALLTYPE GetInputScopes(InputScope** scopes, UINT* count) override {
         *scopes = static_cast<InputScope*>(CoTaskMemAlloc(sizeof(InputScope))); if (!*scopes) return E_OUTOFMEMORY;
-        **scopes = IS_DEFAULT; *count = 1; return S_OK;
+        **scopes = scope_; *count = 1; return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetPhrase(BSTR** text, UINT* count) override { *text = nullptr; *count = 0; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetRegularExpression(BSTR* s) override { *s = nullptr; return S_OK; }
@@ -29,6 +30,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetXML(BSTR* s) override { *s = nullptr; return S_OK; }
 private:
     ULONG refs_{1};
+    InputScope scope_;
 };
 
 // In-process application-owned text store. TSF contexts/ranges/edit cookies are
@@ -41,6 +43,8 @@ public:
     DWORD last_lock_flags{};
     unsigned writes{}, locks{}, reads{};
     bool hide_input_scope{};
+    InputScope input_scope{IS_DEFAULT};
+    bool read_only{};
     HWND window{};
     bool reject_composition{};
     unsigned compositions_started{}, compositions_ended{};
@@ -82,7 +86,7 @@ public:
         lock_ = deferred_lock; deferred_lock = 0; ++locks;
         auto result = sink_->OnLockGranted(lock_); lock_ = 0; return result;
     }
-    HRESULT STDMETHODCALLTYPE GetStatus(TS_STATUS* s) override { *s = {}; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetStatus(TS_STATUS* s) override { *s = {}; if (read_only) s->dwDynamicFlags = TS_SD_READONLY; return S_OK; }
     // Models an application-side edit (including native Undo), not an OwO write.
     bool application_edit(LONG start, LONG end, std::wstring_view replacement, LONG caret) {
         if (lock_ || !sink_ || start < 0 || end < start || end > static_cast<LONG>(text.size())) return false;
@@ -152,7 +156,7 @@ public:
     HRESULT STDMETHODCALLTYPE RetrieveRequestedAttrs(ULONG count, TS_ATTRVAL* attrs, ULONG* got) override {
         *got = 0; if (!count || !scope_requested_) return S_OK;
         attrs[0] = {}; attrs[0].idAttr = kTestInputScopeProperty;
-        attrs[0].varValue.vt = VT_UNKNOWN; attrs[0].varValue.punkVal = new TestInputScope;
+        attrs[0].varValue.vt = VT_UNKNOWN; attrs[0].varValue.punkVal = new TestInputScope(input_scope);
         *got = 1; scope_requested_ = false; return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetEndACP(LONG* end) override { if (!lock_) return TS_E_NOLOCK; *end = static_cast<LONG>(text.size()); return S_OK; }

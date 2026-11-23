@@ -38,6 +38,64 @@ struct SelectionAssistantTestAccess {
             const auto hr=context->RequestEditSession(client,session,TF_ES_SYNC|TF_ES_READWRITE,&result);
             session->Release();return SUCCEEDED(hr)&&SUCCEEDED(result);
         };
+        {
+            static std::atomic<unsigned> focus_probes{};
+            focus_probes = 0;
+            store->hide_input_scope = true;
+            service->chinese_mode_ = true;
+            service->shortcut_config_.input_scheme = "full_pinyin";
+            service->shortcut_config_.focus_loss_commit_enabled = false;
+            service->context_verifier_ = std::make_unique<compatibility::UiaTextVerifier>(
+                [](compatibility::UiaTextVerifier::Proof target) {
+                    target.ready = true;
+                    target.typing_only = true;
+                    target.access = {compatibility::Decision::allowed, compatibility::Reason::verified};
+                    target.result = S_OK;
+                    ++focus_probes;
+                    return target;
+                });
+            compatibility::current_text_verifier = service->context_verifier_.get();
+            const auto before_focus_reads = store->reads, before_focus_writes = store->writes;
+            service->OnSetThreadFocus();
+            const auto prefetch_deadline = GetTickCount64() + 450;
+            while (!focus_probes && GetTickCount64() < prefetch_deadline) Sleep(5);
+            Sleep(8); // allow the independent worker to publish its metadata
+            check(focus_probes && store->reads == before_focus_reads && store->writes == before_focus_writes,
+                "focus proactively verifies metadata without taking a text lock or receiving a key");
+            BOOL tested = FALSE, processed = FALSE;
+            check(SUCCEEDED(service->OnTestKeyDown(context, 'N', 0, &tested)) && tested &&
+                  SUCCEEDED(service->OnKeyDown(context, 'N', 0, &processed)) && processed &&
+                  (service->input_buffer_ == L"n" || service->input_buffer_ == L"N") &&
+                  store->text.empty() && store->writes == before_focus_writes,
+                  "first key after focus enters ordinary composition instead of host text");
+            check(!service->plugin_context_allowed(context), "ordinary-focused proof never grants advanced edit access");
+            service->OnSetFocus(FALSE);
+            tested = TRUE;
+            check(SUCCEEDED(service->OnTestKeyDown(context, 'N', 0, &tested)) && !tested &&
+                  service->input_buffer_.empty(), "focus loss invalidates the proof and retires the first-key composition");
+            // The fixture does not launch the candidate worker that would
+            // drain the now-invalid Pinyin request after focus loss.
+            service->pending_request_.reset();
+            store->hide_input_scope = false;
+            store->input_scope = IS_PASSWORD;
+            service->OnSetFocus(TRUE);
+            const auto before_password_reads = store->reads, before_password_writes = store->writes;
+            tested = processed = TRUE;
+            check(SUCCEEDED(service->OnTestKeyDown(context, 'N', 0, &tested)) && !tested &&
+                  SUCCEEDED(service->OnKeyDown(context, 'N', 0, &processed)) && !processed &&
+                  store->reads == before_password_reads && store->writes == before_password_writes,
+                  "password scope overrides an asynchronously prefetched positive proof");
+            store->input_scope = IS_DEFAULT;
+            store->read_only = true;
+            tested = processed = TRUE;
+            check(SUCCEEDED(service->OnTestKeyDown(context, 'N', 0, &tested)) && !tested &&
+                  SUCCEEDED(service->OnKeyDown(context, 'N', 0, &processed)) && !processed &&
+                  service->input_buffer_.empty(), "explicit read-only context never uses focus prefetch to consume input");
+            store->read_only = false;
+            compatibility::current_text_verifier = nullptr;
+            service->context_verifier_.reset();
+            service->chinese_mode_ = false;
+        }
         store->text=L"前文 hello 后文";
         check(select(3,3),"set empty selection");
         check(!service->selection_assistant_.test(context,'V'),"v without selection must remain normal input");
@@ -81,6 +139,38 @@ struct SelectionAssistantTestAccess {
         service->selection_assistant_.poll();
         check(store->writes==before_stale && store->text==L"前文 hello 后文","focus loss cannot replace text");
         service->foreground_focus_=true;
+        // Save the new binding through the same config store as the settings
+        // shell and let one live TSF key preflight reload it.
+        const auto original_shortcuts=service->shortcut_config_store_.snapshot();
+        auto edited_shortcut=original_shortcuts;
+        edited_shortcut.selection_assistant_shortcuts={"Ctrl+Shift+V", "F8", "1"};
+        check(service->shortcut_config_store_.save(edited_shortcut).success,"persist custom model binding");
+        service->next_shortcut_config_refresh_=0;
+        check(select(3,8),"select text for custom binding");
+        BOOL eaten=TRUE;
+        check(SUCCEEDED(service->OnTestKeyDown(context,'V',0,&eaten)) && !eaten,
+              "old plain V goes through after rebinding");
+        check(!service->selection_assistant_.test(context,VK_F8,1LL<<30),"a held trigger never opens a new menu");
+        check(select(3,3) && !service->selection_assistant_.test(context,VK_F8) &&
+              !service->selection_assistant_.key(context,VK_F8),"custom key passes through without a selected range");
+        check(select(3,8) && service->selection_assistant_.test(context,VK_F8) &&
+              service->selection_assistant_.key(context,VK_F8),"custom function key opens the existing action menu");
+        check(service->selection_assistant_.key(context,VK_ESCAPE),"cancel custom menu");
+        BYTE original_modifiers[256]{};
+        GetKeyboardState(original_modifiers);
+        BYTE trigger_modifiers[256]{};
+        trigger_modifiers[VK_CONTROL]=trigger_modifiers[VK_SHIFT]=0x80;
+        check(SetKeyboardState(trigger_modifiers) && service->selection_assistant_.test(context,'V') &&
+              service->selection_assistant_.key(context,'V'),"modifier combination opens the menu");
+        SetKeyboardState(original_modifiers);
+        check(service->selection_assistant_.key(context,VK_ESCAPE),"cancel combination menu");
+        check(service->selection_assistant_.key(context,'1') &&
+              service->selection_assistant_.key(context,'1',1LL<<30) && !service->selection_assistant_.busy_,
+              "holding a numeric trigger does not run the first operation");
+        check(service->selection_assistant_.key(context,VK_ESCAPE),"cancel numeric menu");
+        check(service->shortcut_config_store_.save(original_shortcuts).success,"restore default model binding");
+        service->next_shortcut_config_refresh_=0;
+        service->refresh_shortcut_config();
         store->hide_input_scope=true;
         service->context_verifier_ = std::make_unique<compatibility::UiaTextVerifier>([](compatibility::UiaTextVerifier::Proof target) {
             target.ready = true;

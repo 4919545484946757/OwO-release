@@ -29,6 +29,10 @@ try {
         "Disabling Stanza preserves the cross-boundary and local-collocation preferences");
     await client.SaveAsync(defaults with { PinyinPreviewLocation = "input" });
     Check((await client.LoadAsync()).PinyinPreviewLocation == "input", "Input-position setting round trips");
+    Check(defaults.SelectionAssistantShortcuts.SequenceEqual(new[] { "V" }), "V mode defaults to V");
+    await client.SaveAsync(defaults with { SelectionAssistantShortcuts = ["Ctrl+Shift+J"] });
+    Check((await client.LoadAsync()).SelectionAssistantShortcuts.SequenceEqual(new[] { "Ctrl+Shift+J" }),
+        "V mode shortcut round trips through the native configuration backend");
     await client.SaveAsync(defaults);
     var before = File.ReadAllBytes(client.ConfigPath);
     var modules = new SettingsModules();
@@ -40,6 +44,8 @@ try {
         modules.PageFor(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled)) == "syntax" &&
         modules.PageFor(nameof(SettingsSnapshot.SyntaxCollocationEnabled)) == "syntax",
         "All syntax settings belong to the standalone syntax page");
+    Check(modules.PageFor(nameof(SettingsSnapshot.SelectionAssistantShortcuts)) == "models",
+        "V mode shortcut belongs to model settings, not the input scheme shortcuts page");
     var editors = new MemoryEditors();
     modules.Load(defaults, editors);
     Check(Json(modules.Capture(defaults, editors)) == Json(defaults), "All fields load/capture without loss");

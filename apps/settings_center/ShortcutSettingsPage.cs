@@ -10,6 +10,7 @@ public sealed partial class MainPage
     private void ShortcutButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         if (sender is not Button button) return;
+        CancelShortcutCapture();
         _shortcutCaptureTarget = button;
         StartShortcutCaptureHook();
         button.Content = "请按新的快捷键…";
@@ -19,6 +20,11 @@ public sealed partial class MainPage
     private void Page_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_shortcutCaptureTarget is null) return;
+        if (e.Key == VirtualKey.Escape && IsCapturingSelectionAssistantShortcut) {
+            CancelShortcutCapture();
+            e.Handled = true;
+            return;
+        }
         if (IsModifierKey(e.Key)) {
             var modifiers = ShortcutForKeyEvent(e.Key);
             _shortcutCaptureTarget.Content = string.IsNullOrEmpty(modifiers)
@@ -40,6 +46,11 @@ public sealed partial class MainPage
     private void Page_KeyUp(object sender, KeyRoutedEventArgs e)
     {
         if (_shortcutCaptureTarget is null || !IsModifierKey(e.Key)) return;
+        if (IsCapturingSelectionAssistantShortcut) {
+            _shortcutCaptureTarget.Content = "请继续按主键…";
+            e.Handled = true;
+            return;
+        }
         var shortcut = ShortcutForKeyEvent(e.Key);
         if (shortcut is not null &&
             (shortcut == "Alt" || shortcut.Count(character => character == '+') >= 1)) {
@@ -58,6 +69,11 @@ public sealed partial class MainPage
     private void CommitCapturedShortcut(string shortcut)
     {
         if (_shortcutCaptureTarget is null) return;
+        if (IsCapturingSelectionAssistantShortcut) {
+            CancelShortcutCapture();
+            ApplySelectionAssistantShortcut(shortcut);
+            return;
+        }
         if (_shortcutCaptureTarget.Tag is ShortcutBinding binding) binding.Value = shortcut;
         _shortcutCaptureTarget = null;
         StopShortcutCaptureHook();
@@ -118,7 +134,7 @@ public sealed partial class MainPage
         const int space = 0x20;
         const int keyDown = 0x0100;
         const int systemKeyDown = 0x0104;
-        if (code >= 0 && _shortcutCaptureTarget is not null &&
+        if (code >= 0 && _shortcutCaptureTarget is { } target &&
             ((int)message == keyDown || (int)message == systemKeyDown) &&
             Marshal.ReadInt32(data) == space) {
             var shortcut = ShortcutForKeyCode(space,
@@ -126,7 +142,9 @@ public sealed partial class MainPage
                 (GetAsyncKeyState(0x12) & 0x8000) != 0,
                 (GetAsyncKeyState(0x10) & 0x8000) != 0);
             if (shortcut is not null)
-                DispatcherQueue.TryEnqueue(() => CommitCapturedShortcut(shortcut));
+                DispatcherQueue.TryEnqueue(() => {
+                    if (ReferenceEquals(target, _shortcutCaptureTarget)) CommitCapturedShortcut(shortcut);
+                });
             return new IntPtr(1);
         }
         return CallNextHookEx(_shortcutCaptureHook, code, message, data);

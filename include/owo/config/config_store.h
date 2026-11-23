@@ -8,7 +8,7 @@
 
 namespace owo::config {
 
-inline constexpr std::uint32_t kConfigSchemaVersion = 27;
+inline constexpr std::uint32_t kConfigSchemaVersion = 28;
 
 // Append-only bit order: each physical ASCII punctuation has its own preference.
 inline constexpr std::string_view kChinesePunctuationSources = ",.<>?;:[]{}\\|-_+=`~'\"()!$^";
@@ -58,6 +58,8 @@ struct AppConfig {
     std::vector<std::string> punctuation_shortcuts{};
     bool model_ranking_enabled{false};
     std::uint32_t model_timeout_ms{50};
+    // Host-wide selection assistant only, not the leading v of Agent IPC.
+    std::vector<std::string> selection_assistant_shortcuts{"V"};
     bool correction_shortcut_enabled{true};
     std::vector<std::string> correction_shortcuts{"Ctrl+Q"};
     bool language_shortcut_enabled{true};

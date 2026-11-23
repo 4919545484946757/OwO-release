@@ -32,7 +32,7 @@ try {
         CandidatePartitionEnabled = !defaults.CandidatePartitionEnabled,
         CandidateSelectionNumpad = true,
         UserLearningSensitivity = 3, UserCompletionMaxSyllables = 2,
-        LanguageShortcuts = ["Ctrl+Space", "Shift+A"] };
+        LanguageShortcuts = ["Ctrl+Space", "Shift+A"], SelectionAssistantShortcuts = ["Ctrl+Shift+J"] };
     var exported = Path.Combine(root, "设置.json");
     await SettingsTransfer.WriteAsync(exported, SettingsTransfer.Create(changed, false, "light", "dark"));
     var roundtrip = await SettingsTransfer.ReadAsync(exported);
@@ -41,11 +41,12 @@ try {
         !roundtrip.UiPreferences.AutoSaveEnabled &&
         roundtrip.UiPreferences.LogoTheme == "light" && roundtrip.UiPreferences.SettingsTheme == "dark" &&
         roundtrip.Settings.CandidateSelectionNumpad &&
-        roundtrip.Settings.LanguageShortcuts.SequenceEqual(changed.LanguageShortcuts), "JSON roundtrip");
+        roundtrip.Settings.LanguageShortcuts.SequenceEqual(changed.LanguageShortcuts) &&
+        roundtrip.Settings.SelectionAssistantShortcuts.SequenceEqual(changed.SelectionAssistantShortcuts), "JSON roundtrip");
     Check(!encoded.Contains(root) && !encoded.Contains("user-frequency"), "No runtime paths or learning data");
     Check((await client.ValidateAsync(roundtrip.Settings)).CandidateSelectionNumpad, "Candidate area native roundtrip");
     var oldTransfer = JsonNode.Parse(encoded)!.AsObject();
-    foreach (var field in new[] { "pinyinSymbolCompatibilityEnabled", "separatorShortcutEnabled", "separatorShortcuts" })
+    foreach (var field in new[] { "pinyinSymbolCompatibilityEnabled", "separatorShortcutEnabled", "separatorShortcuts", "selectionAssistantShortcuts" })
         oldTransfer["settings"]!.AsObject().Remove(field);
     oldTransfer["settings"]!["rawInputShortcuts"] = new JsonArray("Quote");
     var oldPath = Path.Combine(root, "old-shortcuts.json");
@@ -53,6 +54,8 @@ try {
     var oldMigrated = await SettingsTransfer.ReadAsync(oldPath);
     Check(!oldMigrated.Settings.SeparatorShortcutEnabled && oldMigrated.Settings.RawInputShortcuts.SequenceEqual(new[] { "Quote" }),
         "Old transfer preserves an occupied apostrophe key");
+    Check(oldMigrated.Settings.SelectionAssistantShortcuts.SequenceEqual(new[] { "V" }),
+        "Older exports fall back to the default V mode shortcut");
     await client.ValidateAsync(oldMigrated.Settings);
     Check(original.SequenceEqual(File.ReadAllBytes(client.ConfigPath)), "Validation must not mutate target");
 

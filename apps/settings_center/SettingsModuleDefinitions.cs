@@ -47,6 +47,9 @@ internal static class SettingsModuleDefinitions
                 (s, v) => s with { StanzaEnabled = v }, SettingsCapability.SyntaxCollocation),
             F(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled), s => s.StanzaBoundaryComparisonEnabled,
                 (s, v) => s with { StanzaBoundaryComparisonEnabled = v }, SettingsCapability.SyntaxCollocation)]),
+        new("selection-assistant", "models", [
+            F(nameof(SettingsSnapshot.SelectionAssistantShortcuts), s => s.SelectionAssistantShortcuts,
+                (s, v) => s with { SelectionAssistantShortcuts = v })]),
         new("shortcuts", "shortcuts", [
             F(nameof(SettingsSnapshot.CandidateSelectionNumpad), s => s.CandidateSelectionNumpad, (s, v) => s with { CandidateSelectionNumpad = v }),
             F(nameof(SettingsSnapshot.SeparatorShortcutEnabled), s => s.SeparatorShortcutEnabled, (s, v) => s with { SeparatorShortcutEnabled = v }, SettingsCapability.PinyinSymbols),

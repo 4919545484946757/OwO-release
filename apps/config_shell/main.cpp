@@ -85,6 +85,8 @@ bool apply(owo::config::AppConfig& config, const std::wstring_view field,
     if (field == L"user_lexicon_completion_max_syllables")
         return parse_u32(value, config.user_lexicon_completion_max_syllables);
     if (field == L"model_timeout_ms") return parse_u32(value, config.model_timeout_ms);
+    if (field == L"selection_assistant_shortcut")
+        return parse_shortcuts(value, config.selection_assistant_shortcuts);
     if (field == L"correction_shortcut")
         return parse_shortcuts(value, config.correction_shortcuts);
     if (field == L"language_shortcut")
@@ -179,6 +181,7 @@ bool apply(owo::config::AppConfig& config, const std::wstring_view field,
 
 void usage() {
     std::cerr << "usage: owo_config_shell <path> show | defaults | repair | set <field> <value> | "
+                 "get selection_assistant_shortcut | "
                  "set-all <page-size> <learning> <ranking> <timeout-ms> "
                  "[<correction-enabled> <correction-key> <language-enabled> <language-key> "
                  "<raw-enabled> <raw-key> [<candidate-wrap-length> "
@@ -196,7 +199,8 @@ void usage() {
                  "[<expanded-previous-enabled> <expanded-previous-keys> "
                  "<expanded-next-enabled> <expanded-next-keys> "
                  "[<pinyin-symbol-compatibility-enabled> <separator-shortcut-enabled> <separator-shortcuts>]]]]]]]]]]]]] | "
-                 "watch <timeout-ms>\n";
+                 "watch <timeout-ms>\n"
+                 "The complete set-all form ends with <stanza-enabled> <selection-assistant-shortcuts>.\n";
 }
 
 }  // namespace
@@ -368,6 +372,18 @@ int wmain(const int argc, wchar_t** argv) {
         if (!loaded.diagnostic.empty()) std::cerr << loaded.diagnostic << '\n';
         return 0;
     }
+    if (command == L"get" && argc == 4 && std::wstring_view(argv[3]) == L"selection_assistant_shortcut") {
+        owo::config::ConfigStore store;
+        if (!store.load(path).success) return 3;
+        bool first = true;
+        for (const auto& shortcut : store.snapshot().selection_assistant_shortcuts) {
+            if (!first) std::cout << ';';
+            std::cout << shortcut;
+            first = false;
+        }
+        std::cout << '\n';
+        return 0;
+    }
     if (command == L"repair" && argc == 3) {
         owo::config::ConfigStore store;
         const auto loaded = store.load(path);
@@ -402,7 +418,7 @@ int wmain(const int argc, wchar_t** argv) {
         (argc == 7 || argc == 13 || argc == 14 || argc == 15 || argc == 23 ||
          argc == 24 || argc == 27 || argc == 30 || argc == 32 || argc == 35 ||
          argc == 36 || argc == 38 || argc == 39 || argc == 40 || argc == 44 || argc == 47 || argc == 48 ||
-         argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53 || argc == 54 || argc == 55 || argc == 56)) {
+         argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53 || argc == 54 || argc == 55 || argc == 56 || argc == 57)) {
         owo::config::ConfigStore store;
         const auto loaded = store.load(path);
         if (!loaded.success) return 3;
@@ -468,7 +484,8 @@ int wmain(const int argc, wchar_t** argv) {
             (argc >= 53 && !apply(value, L"candidate_undo_enabled", argv[52])) ||
             (argc >= 54 && !apply(value, L"candidate_fallback_position", argv[53])) ||
             (argc >= 55 && !apply(value, L"stanza_boundary_comparison_enabled", argv[54])) ||
-            (argc >= 56 && !apply(value, L"stanza_enabled", argv[55]))) {
+            (argc >= 56 && !apply(value, L"stanza_enabled", argv[55])) ||
+            (argc >= 57 && !apply(value, L"selection_assistant_shortcut", argv[56]))) {
             std::cerr << "invalid configuration value type\n";
             return 4;
         }

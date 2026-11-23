@@ -43,6 +43,7 @@ internal sealed record SettingsSnapshot(string InputScheme,
     public string PinyinPreviewLocation { get; init; } = "candidate";
     public bool SeparatorShortcutEnabled { get; init; } = true;
     public IReadOnlyList<string> SeparatorShortcuts { get; init; } = new[] { "Quote" };
+    public IReadOnlyList<string> SelectionAssistantShortcuts { get; init; } = new[] { "V" };
 }
 
 internal sealed class ConfigShellClient
@@ -146,7 +147,8 @@ internal sealed class ConfigShellClient
             InputSchemeOrder = values.GetValueOrDefault("input_scheme_order", ""),
             InputSchemePickerEnabled = !values.TryGetValue("input_scheme_picker_enabled", out var picker) || bool.Parse(picker),
             SeparatorShortcutEnabled = bool.Parse(values["separator_shortcut_enabled"]),
-            SeparatorShortcuts = SplitShortcuts(values["separator_shortcut"])
+            SeparatorShortcuts = SplitShortcuts(values["separator_shortcut"]),
+            SelectionAssistantShortcuts = SplitShortcuts(values.GetValueOrDefault("selection_assistant_shortcut", "V"))
         };
     }
 
@@ -201,7 +203,8 @@ internal sealed class ConfigShellClient
                   value.CandidateUndoEnabled.ToString().ToLowerInvariant(),
                   value.CandidateFallbackPosition,
                   value.StanzaBoundaryComparisonEnabled.ToString().ToLowerInvariant(),
-                  value.StanzaEnabled.ToString().ToLowerInvariant()], cancellationToken);
+                  value.StanzaEnabled.ToString().ToLowerInvariant(),
+                  JoinShortcuts(value.SelectionAssistantShortcuts)], cancellationToken);
 
     private static string[] SplitShortcuts(string value) =>
         value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

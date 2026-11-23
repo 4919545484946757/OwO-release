@@ -124,6 +124,8 @@ public sealed partial class MainPage
         _settingsEditors.Bind<IReadOnlyList<string>>(nameof(SettingsSnapshot.TextNavigationShortcuts),
             () => ShortcutValues("text-navigation"), values => SetShortcutBindings("text-navigation", values));
         Toggle(nameof(SettingsSnapshot.TextNavigationSelectEnabled), TextNavigationSelectEnabled);
+        _settingsEditors.Bind<IReadOnlyList<string>>(nameof(SettingsSnapshot.SelectionAssistantShortcuts),
+            () => _selectionAssistantShortcuts, SetSelectionAssistantShortcuts);
         _settingsModules.ValidateEditors(_settingsEditors);
     }
 

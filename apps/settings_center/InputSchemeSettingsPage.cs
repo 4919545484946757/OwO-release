@@ -186,9 +186,10 @@ public sealed partial class MainPage
 
     private void DependentSetting_Toggled(object sender, RoutedEventArgs e) => UpdateDependentSettings();
 
-    private void CancelShortcutCapture()
+    internal void CancelShortcutCapture()
     {
         if (_shortcutCaptureTarget?.Tag is ShortcutBinding binding) _shortcutCaptureTarget.Content = binding.Value;
+        else if (IsCapturingSelectionAssistantShortcut) UpdateSelectionAssistantShortcutButton();
         _shortcutCaptureTarget = null;
         StopShortcutCaptureHook();
     }

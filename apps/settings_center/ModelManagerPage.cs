@@ -13,9 +13,9 @@ internal sealed partial class ModelManagerPage : UserControl {
     private TextAssistantSettings _value;
     private readonly StackPanel _profiles = new() { Spacing = 8 };
     private readonly TextBlock _profileCount = new() { Opacity = .75, TextWrapping = TextWrapping.Wrap };
-    private readonly ToggleSwitch _enabled = new() { Header = "选区大模型功能", MinWidth = 0 };
+    private readonly ToggleSwitch _enabled = new() { MinWidth = 0 };
     private readonly ToggleSwitch _context = new() { Header = "发送局部上下文", MinWidth = 0 };
-    private readonly ToggleSwitch _zero = new() { Header = "启用 0 号候选", MinWidth = 0 };
+    private readonly ToggleSwitch _zero = new() { MinWidth = 0 };
     private readonly ScrollNeutralComboBox _zeroMode = new() { Header = "候选生成模式", PlaceholderText = "仅拼音", ItemsSource = new[] { "能效优先", "性能优先" }, MinWidth = 160 };
     private readonly TextBlock _zeroHint = new() { TextWrapping = TextWrapping.Wrap, Opacity = .75 };
     private readonly TextBox _preferred = new() { Header = "首选语言", MaxLength = 64 };
@@ -28,7 +28,7 @@ internal sealed partial class ModelManagerPage : UserControl {
     private bool _dialogOpen;
     private bool _localBusy;
     internal ModelManagerPage(string configPath, Action<string, InfoBarSeverity> notify,
-        Func<string, CancellationToken, DownloadOperation> startDownload) {
+        Func<string, CancellationToken, DownloadOperation> startDownload, FrameworkElement? vShortcutEditor = null) {
         _store = new(ModelManagerStore.RootForConfig(configPath)); _notify = notify;
         _startDownload = startDownload;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_enabled, "TextAssistantEnabled");
@@ -42,49 +42,29 @@ internal sealed partial class ModelManagerPage : UserControl {
         try { _value = ModelManagerStore.UseCoreRanking(_store.Load()); }
         catch (Exception error) { _value = ModelManagerStore.UseCoreRanking(new()); notify(error.Message, InfoBarSeverity.Error); }
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        var body = new StackPanel { Spacing = 16, Margin = new Thickness(16, 4, 16, 24), MaxWidth = 1040 };
-        Content = new ScrollViewer { Content = body, HorizontalScrollMode = ScrollMode.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        var intro = Stack(7, Heading("在输入位置调用模型", 24),
-            Note("选中文字后按 v，再按 1–4 选择翻译、润色、代码纠错或内容生成。结果直接替换选区；Esc 取消。"));
-        body.Children.Add(Card(ResponsivePair(intro, _enabled, 540, fitTrailing: true), padding: 20));
-        var add = new Button { Content = "添加模型 API", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(add, "AddModelApi");
-        add.Click += async (_, _) => await EditAsync(null);
-        body.Children.Add(Card(Stack(12, ResponsivePair(Stack(4, Heading("API 连接"), _profileCount), add, 380, fitTrailing: true), _profiles)));
-        body.Children.Add(Section("0 号候选（暂停）", "自动生成已暂停，等待本地句法搭配的耗时与质量评估。原有配置已保留，本地模型调试和选区功能可继续使用。", _zeroSource, _zero, _zeroMode, _zeroHint));
-        body.Children.Add(Section("本地模型", "一键下载 Qwen3-4B 权重及共享 llama.cpp CPU 运行时，用于 0 号候选与离线调试对话。", _localRows));
-        body.Children.Add(CreateStanzaModelSection());
         foreach (var item in new[] { "一档 · 字词与语法", "二档 · 语法与格式", "三档 · 语义优化与扩写" }) _polish.Items.Add(item);
         foreach (var item in new[] { "一档 · 语法修复与注释", "二档 · 逻辑修复与注释", "三档 · 算法优化与注释" }) _code.Items.Add(item);
-        body.Children.Add(Heading("功能偏好", 20));
-        body.Children.Add(ResponsivePair(
-            Section("翻译目标", "选区语言与首选语言不同则翻译为首选；相同则翻译为次选。", _preferred, _secondary),
-            Section("润色与代码纠错", "润色前两档保留原意；代码结果只生成文本，不会编译或执行。", _polish, _code), 640));
-        body.Children.Add(ResponsivePair(
-            Section("隐私与传输", "最多发送 8192 字符的选区；可另带同一输入位置附近最多 2048 字符的上下文。密码等安全输入不采集。", _context),
-            Section("请求预算", "请求独立于本地 libime 排序。API 密钥按当前 Windows 账户加密，不随配置导出。", _timeout, _tokens), 640));
+        BuildManagerViews(vShortcutEditor);
         Apply(); RenderProfiles(); RenderLocalModels();
         _enabled.Toggled += async (_, _) => {
             if (_loading) return;
-            if (_enabled.IsOn && !await ConsentAsync()) { Apply(); return; }
-            SaveOptions();
-        };
-        _context.Toggled += (_, _) => SaveOptions();
-        _zero.Toggled += async (_, _) => {
-            if (_loading) return;
-            if (!_zero.IsOn) { Save(_value with { ZeroCandidateEnabled = false }); Apply(); return; }
-            var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "启用本地 0 号候选？", PrimaryButtonText = "启用",
-                CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
-                Content = Note("只在本机对拼音候选排序，不调用云端 API。可按档位使用少量前文，数字会脱敏；密码框、终端及未验证控件不读取。结果按 0 或点击才会上屏。") };
-            if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
-                Save(_value with { ZeroCandidateEnabled = true });
+            if (!_enabled.IsOn) {
+                Save(_value with { Enabled = false, PrivacyConsent = false });
+                Apply();
+                return;
+            }
+            var profile = ActiveAssistantProfile();
+            if (profile is null) {
+                _notify("请先添加带密钥的 API 模型，并将其选为 V 模式模型。", InfoBarSeverity.Warning);
+            } else if (await ConsentAsync(profile) && _enabled.IsOn && ActiveAssistantProfile() == profile) {
+                Save(_value with { Enabled = true, PrivacyConsent = true });
+            }
             Apply();
         };
-        _zeroMode.SelectionChanged += (_, _) => {
-            if (!_loading && _zeroMode.IsEnabled && _zeroMode.SelectedIndex >= 0)
-                Save(_value with { ZeroCandidatePerformance = _zeroMode.SelectedIndex == 1,
-                    ZeroCandidateNoContext = false });
+        _context.Toggled += (_, _) => SaveOptions();
+        _assistantModel.SelectionChanged += (_, _) => {
+            if (!_loading && _assistantModel.SelectedItem is ComboBoxItem { Tag: string id })
+                ChooseAssistantProfile(id);
         };
         _preferred.LostFocus += (_, _) => SaveOptions(); _secondary.LostFocus += (_, _) => SaveOptions();
         _polish.SelectionChanged += (_, _) => SaveOptions(); _code.SelectionChanged += (_, _) => SaveOptions();
@@ -102,8 +82,11 @@ internal sealed partial class ModelManagerPage : UserControl {
         Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"], BorderThickness = new Thickness(1),
         BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"]
     };
-    private static Border Section(string title, string description, params UIElement[] fields) =>
-        Card(Stack(12, Stack(4, Heading(title), Note(description)), Stack(10, fields)));
+    private static Border Section(string title, string description, params UIElement[] fields) {
+        var content = Stack(12, Stack(4, Heading(title), Note(description)));
+        if (fields.Length != 0) content.Children.Add(Stack(10, fields));
+        return Card(content);
+    }
     private static Grid ResponsivePair(FrameworkElement first, FrameworkElement second, double breakpoint, bool fitTrailing = false) {
         var grid = new Grid { RowSpacing = 10 };
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -140,6 +123,7 @@ internal sealed partial class ModelManagerPage : UserControl {
         _zeroMode.IsEnabled = false;
         _zeroMode.SelectedIndex = _value.ZeroCandidateNoContext ? -1 : _value.ZeroCandidatePerformance ? 1 : 0;
         _zeroHint.Text = "输入拼音时不会启动 0 号候选请求。";
+        ApplyModelChoices();
         _preferred.Text = _value.PreferredLanguage; _secondary.Text = _value.SecondaryLanguage;
         _polish.SelectedIndex = _value.PolishLevel - 1; _code.SelectedIndex = _value.CodeLevel - 1;
         _timeout.Value = _value.TimeoutSeconds; _tokens.Value = _value.MaxOutputTokens;
@@ -228,27 +212,25 @@ internal sealed partial class ModelManagerPage : UserControl {
     private void SaveOptions() {
         if (_loading) return;
         if (!double.IsFinite(_timeout.Value) || !double.IsFinite(_tokens.Value)) return;
-        Save(_value with { Enabled = _enabled.IsOn, IncludeContext = _context.IsOn,
+        // Only the explicit consent handler can change the native enable gate.
+        // A preference edit while a consent dialog is open must not enable it.
+        Save(_value with { IncludeContext = _context.IsOn,
             PreferredLanguage = _preferred.Text.Trim(), SecondaryLanguage = _secondary.Text.Trim(),
             PolishLevel = _polish.SelectedIndex + 1, CodeLevel = _code.SelectedIndex + 1,
             TimeoutSeconds = (int)_timeout.Value, MaxOutputTokens = (int)_tokens.Value });
     }
-    private async Task<bool> ConsentAsync() {
-        var profile = _value.Profiles.FirstOrDefault(p => p.Id == _value.ActiveProfile && p.Enabled);
-        if (profile is null || profile.ProtectedKey.Length == 0) { _notify("请先添加带密钥的模型并设为默认。", InfoBarSeverity.Warning); return false; }
+    private async Task<bool> ConsentAsync(UserModelProfile profile) {
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "启用选区大模型功能", PrimaryButtonText = "我同意并启用", CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
-            Content = Note($"将向 {ModelManagerStore.Endpoint(profile.Endpoint).Host}（模型 {profile.Model}）发送你选中的文字、应用程序名称，以及你允许的局部上下文。第三方可能保存这些内容，按其政策处理并收取 API 费用。\n\n选择功能后结果将直接替换选区；可能改变原意或产生错误代码。不会执行代码或系统操作。Esc 可取消本机请求，但已发送的网络请求及费用不保证可撤回。\n\n选区功能仅在明确选中文字、按 v 并选择功能后发起请求。0 号候选另行授权。") };
-        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return false;
-        _value = _value with { PrivacyConsent = true };
-        return true;
+            Content = Note($"将向 {ModelManagerStore.Endpoint(profile.Endpoint).Host}（模型 {profile.Model}）发送你选中的文字、应用程序名称，以及你允许的局部上下文。第三方可能保存这些内容，按其政策处理并收取 API 费用。\n\n选择功能后结果将直接替换选区；可能改变原意或产生错误代码。不会执行代码或系统操作。Esc 可取消本机请求，但已发送的网络请求及费用不保证可撤回。\n\n选区功能仅在明确选中文字、按 V 模式快捷键并选择功能后发起请求。0 号候选另行授权。") };
+        return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
     }
     private void RenderProfiles() {
         _profiles.Children.Clear();
         _profileCount.Text = $"{_value.Profiles.Count} 个连接 · {_value.Profiles.Count(profile => profile.Enabled)} 个启用";
         if (_value.Profiles.Count == 0) _profiles.Children.Add(Note("尚未添加模型。兼容 Chat Completions 的 HTTPS API，可填写 /v1 基础地址或完整 /chat/completions 地址。"));
         foreach (var profile in _value.Profiles) {
-            var details = Stack(4, Heading(profile.Name + (profile.Id == _value.ActiveProfile ? " · 默认" : "")),
+            var details = Stack(4, Heading(profile.Name + (profile.Id == _value.ActiveProfile ? " · V 模式" : "")),
                 Note($"{profile.Model} · {ModelManagerStore.Endpoint(profile.Endpoint).Host}"));
             var enabled = new ToggleSwitch { Header = "启用此连接", IsOn = profile.Enabled, MinWidth = 0 };
             enabled.Toggled += (_, _) => {
@@ -257,11 +239,11 @@ internal sealed partial class ModelManagerPage : UserControl {
                     Enabled = disablingActive ? false : _value.Enabled, PrivacyConsent = disablingActive ? false : _value.PrivacyConsent });
                 Apply(); RenderProfiles();
             };
-            var use = new Button { Content = "设为默认", IsEnabled = profile.Enabled && profile.Id != _value.ActiveProfile };
-            use.Click += (_, _) => {
-                if (Save(_value with { ActiveProfile = profile.Id, Enabled = false, PrivacyConsent = false })) { Apply(); RenderProfiles(); }
-            };
-            var edit = new Button { Content = "编辑" }; edit.Click += async (_, _) => await EditAsync(profile);
+            var use = new Button { Content = "分配给 V 模式", IsEnabled = CanAssignAssistantProfile(profile) && profile.Id != _value.ActiveProfile };
+            use.Click += (_, _) => ChooseAssistantProfile(profile.Id);
+            var edit = new Button { Content = "编辑" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(edit, "EditModelApi-" + profile.Id);
+            edit.Click += async (_, _) => await EditAsync(profile);
             var test = new Button { Content = "测试连接", IsEnabled = profile.Enabled };
             test.Click += async (_, _) => {
                 var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "测试模型连接", Content = "仅向此 API 发送固定测试文字“连接测试”，不发送选区和上下文；可能产生费用。", PrimaryButtonText = "发送测试", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };

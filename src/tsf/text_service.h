@@ -369,7 +369,10 @@ private:
     bool plugin_scheme_selected() const noexcept;
     bool plugin_context_allowed(ITfContext*, bool* pending = nullptr, bool ordinary = false,
                                 std::optional<bool>* previous_number = nullptr);
+    void prefetch_focused_edit_metadata();
+    void queue_focused_edit_prefetch();
     std::unique_ptr<compatibility::UiaTextVerifier> context_verifier_;
+    bool focused_edit_prefetch_queued_{};
     bool plugin_context_is_current(ITfContext*) const;
     bool plugin_should_eat_key(ITfContext*, WPARAM, LPARAM);
     HRESULT handle_plugin_key(ITfContext*, WPARAM, LPARAM, BOOL*);

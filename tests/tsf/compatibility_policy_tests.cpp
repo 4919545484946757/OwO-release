@@ -213,6 +213,23 @@ int main() {
     check(geometry_discarded.ready && geometry_discarded.access.decision==Decision::allowed &&
           !geometry_discarded.anchor,"retired composition discards geometry, not ordinary typing metadata");
     next.reset();
+    {
+        static std::atomic<unsigned> prefetched_unknown{};
+        UiaTextVerifier prefetch_only([](UiaTextVerifier::Proof target) {
+            target.ready = true;
+            target.allow_scope_fallback = true;
+            ++prefetched_unknown;
+            return target;
+        });
+        const auto deadline = GetTickCount64() + 450;
+        do {
+            prefetch_only.prefetch(replacement_handle, 10, 20);
+            Sleep(5);
+        } while (!prefetched_unknown && GetTickCount64() < deadline);
+        check(prefetched_unknown == 1, "new focus starts an asynchronous metadata probe before any keyboard use");
+        Sleep(180);
+        check(prefetched_unknown == 1, "focus on an unproven control does not start continuous polling");
+    }
     // All fake waiters have observed the signalled event; leave the process
     // handle valid until exit for any worker concurrently retiring.
     return failures ? 1 : 0;

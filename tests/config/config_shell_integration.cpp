@@ -82,6 +82,12 @@ int wmain(const int argc, wchar_t** argv) {
     scheme_input.close();
     if (scheme_bytes.find("input_scheme=exact_code\n") == std::string::npos)
         return 32;
+    PROCESS_INFORMATION selection_shortcut{};
+    if (!launch(executable + L" " + config + L" set selection_assistant_shortcut Ctrl+Shift+V;F8", selection_shortcut) ||
+        wait_and_close(selection_shortcut) != 0) return 50;
+    PROCESS_INFORMATION selection_get{};
+    if (!launch(executable + L" " + config + L" get selection_assistant_shortcut", selection_get) ||
+        wait_and_close(selection_get) != 0) return 51;
 
     PROCESS_INFORMATION set_all{};
     if (!launch(executable + L" " + config + L" set-all 3 false true 25", set_all) ||
@@ -92,7 +98,8 @@ int wmain(const int argc, wchar_t** argv) {
     if (set_all_bytes.find("candidate_page_size=3\n") == std::string::npos ||
         set_all_bytes.find("user_learning_enabled=false\n") == std::string::npos ||
         set_all_bytes.find("model_ranking_enabled=true\n") == std::string::npos ||
-        set_all_bytes.find("model_timeout_ms=25\n") == std::string::npos) return 14;
+        set_all_bytes.find("model_timeout_ms=25\n") == std::string::npos ||
+        set_all_bytes.find("selection_assistant_shortcut=Ctrl+Shift+V;F8\n") == std::string::npos) return 14;
     PROCESS_INFORMATION shortcuts{};
     if (!launch(executable + L" " + config +
                 L" set-all 4 true false 40 true Ctrl+Alt+C;F8 false Ctrl+Shift+Space true Enter 18",
@@ -170,6 +177,20 @@ int wmain(const int argc, wchar_t** argv) {
     const std::string after_invalid_all((std::istreambuf_iterator<char>(invalid_all_input)), {});
     invalid_all_input.close();
     if (after_invalid_all != navigation_bytes) return 16;
+
+    PROCESS_INFORMATION selection_set_all{};
+    if (!launch(executable + L" " + config +
+                L" set-all 4 true true 40 true Ctrl+Alt+C false Ctrl+Shift+Space true Enter 18 9"
+                L" true Ctrl+Shift+Left true Ctrl+Shift+Right true Ctrl+Shift+Up true Ctrl+Shift+Down"
+                L" false true false \"\" true 6 false false true"
+                L" true Shift+Left;Shift+Right;Shift+Up;Shift+Down false exact_code false 4 7 false"
+                L" true Up true Down true true Quote input \"\" true false false true bottom-right true true Alt+F9",
+                selection_set_all) || wait_and_close(selection_set_all) != 0) return 52;
+    std::ifstream extended_input(path, std::ios::binary);
+    const std::string extended_bytes((std::istreambuf_iterator<char>(extended_input)), {});
+    extended_input.close();
+    if (extended_bytes.find("stanza_enabled=true\nselection_assistant_shortcut=Alt+F9\n") == std::string::npos)
+        return 53;
 
     PROCESS_INFORMATION show{};
     if (!launch(executable + L" " + config + L" show", show) || wait_and_close(show) != 0) return 10;

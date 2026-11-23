@@ -18,8 +18,12 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         Closed += (_, _) => (RootFrame.Content as MainPage)?.StopCandidateDiagnostics();
-        Activated += (_, args) => (RootFrame.Content as MainPage)?.SetDiagnosticsWindowActive(
-            args.WindowActivationState != WindowActivationState.Deactivated);
+        Activated += (_, args) => {
+            if (RootFrame.Content is not MainPage page) return;
+            var active = args.WindowActivationState != WindowActivationState.Deactivated;
+            page.SetDiagnosticsWindowActive(active);
+            if (!active) page.CancelShortcutCapture();
+        };
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
