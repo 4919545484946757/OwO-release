@@ -1449,7 +1449,9 @@ int main() {
         {{"xia"},"下",2000000}, {{"zha"},"砸",500000}, {{"jia","ge"},"价格",300000},
         {{"zhi","fu","jia","ge"},"支付价格",500}, {{"zhe","xie"},"这些",500000},
         {{"na","xie"},"那些",500000}, {{"yi","fen"},"一份",500000}, {{"liang","zhang"},"两张",120000},
-        {{"na","ji","ge"},"那几个",120000}});
+        {{"na","ji","ge"},"那几个",120000}, {{"de"},"的",8500000},
+        {{"ni"},"你",4000000}, {{"ni","de"},"你的",500000}, {{"ni","men"},"你们",450000},
+        {{"wo"},"我",5000000}, {{"xue","sheng"},"学生",510000}});
     const owo::engine::CandidateGenerator object_bridge_generator(object_bridge_lexicon);
     for (const bool correction : {false, true})
         for (const auto partition : {0U, 7U})
@@ -1458,6 +1460,10 @@ int main() {
                 std::tuple{"z'f'yi'xia'zhang'dan", "支付一下账单", std::vector<std::string>{"z","f","yi","xia","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
                 std::tuple{"zfyixiafeiyong", "支付一下费用", std::vector<std::string>{"z","f","yi","xia","fei","yong"}, std::vector<std::size_t>{2,2,2}},
                 std::tuple{"zfzhexiezhangdan", "支付这些账单", std::vector<std::string>{"z","f","zhe","xie","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"zfnidezhangdan", "支付你的账单", std::vector<std::string>{"z","f","ni","de","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"z'f'ni'men'de'zhang'dan", "支付你们的账单", std::vector<std::string>{"z","f","ni","men","de","zhang","dan"}, std::vector<std::size_t>{2,3,2}},
+                std::tuple{"zfwodefeiyong", "支付我的费用", std::vector<std::string>{"z","f","wo","de","fei","yong"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"bcxueshengdewenjian", "保存学生的文件", std::vector<std::string>{"b","c","xue","sheng","de","wen","jian"}, std::vector<std::size_t>{2,3,2}},
                 std::tuple{"z'f'na'xie'fei'yong", "支付那些费用", std::vector<std::string>{"z","f","na","xie","fei","yong"}, std::vector<std::size_t>{2,2,2}},
                 std::tuple{"zfliangzhangzhangdan", "支付两张账单", std::vector<std::string>{"z","f","liang","zhang","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
                 std::tuple{"bcyifenwenjian", "保存一份文件", std::vector<std::string>{"b","c","yi","fen","wen","jian"}, std::vector<std::size_t>{2,2,2}},
@@ -1480,7 +1486,8 @@ int main() {
             }
     for (const auto& [input, output, reading] : {
         std::tuple{"zfyixiaji'age", "支付一下价格", std::vector<std::string>{"z","f","yi","xia","jia","ge"}},
-        std::tuple{"zfzhexi'ezhangdan", "支付这些账单", std::vector<std::string>{"z","f","zhe","xie","zhang","dan"}}}) {
+        std::tuple{"zfzhexi'ezhangdan", "支付这些账单", std::vector<std::string>{"z","f","zhe","xie","zhang","dan"}},
+        std::tuple{"zfnid'ezhangdan", "支付你的账单", std::vector<std::string>{"z","f","ni","de","zhang","dan"}}}) {
         const auto no_bridge = object_bridge_generator.generate(schema.parse(input, 8, true),
             18, false, {}, nullptr, {}, false, 7, false, 0, 7);
         if (std::any_of(no_bridge.begin(), no_bridge.end(), [&](const auto& row) {

@@ -870,7 +870,7 @@ std::vector<ParsePath> dictionary_initial_paths(const ParseResult& parsed,
     return result;
 }
 
-// Recover [abbreviated verb] + [typed complement or determiner] + [typed
+// Recover [abbreviated verb] + [typed complement or nominal modifier] + [typed
 // object] only when the active dictionary independently attests V, O and VO.
 // Probing VO directly avoids both the Cartesian parser's initial cap and
 // preferring a more frequent but unrelated verb from the same initials.
@@ -900,10 +900,18 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
         return entry == entries.end() ? 0U : entry->frequency;
     };
     struct Modifier {
-        std::string_view text;
+        std::string text;
         std::vector<Syllable> syllables;
         std::size_t tail_begin{};
         std::uint32_t frequency{};
+    };
+    const auto is_possessor = [](const std::string_view text) {
+        const auto role = atomic_role(text);
+        if (has(role, Role::nominal) && !has(role, Role::verb)) return true;
+        // A dictionary plural (e.g. 你们) can inherit the noun's role even
+        // if the compact POS corpus only contains its singular form.
+        return role == Role::none && text.size() > 3 && text.ends_with("们") &&
+            has(atomic_role(text.substr(0, text.size() - 3)), Role::nominal);
     };
 
     std::optional<Candidate> best;
@@ -935,7 +943,7 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
             const auto marker_length = complement.second.empty() ? 1U : 2U;
             const auto marker_frequency = frequency(std::span(marker_reading).first(marker_length), complement.text);
             if (marker_frequency == 0) continue;
-            Modifier modifier{complement.text,
+            Modifier modifier{std::string(complement.text),
                 {{std::string(complement.first), offset, offset + complement.first.size(), true}}, tail_begin, marker_frequency};
             if (marker_length == 2) modifier.syllables.push_back({std::string(complement.second), second_begin,
                 second_begin + complement.second.size(), true});
@@ -946,35 +954,63 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
             // initial-expansion beam. The existing POS data also recognizes
             // compound numeral/classifier chunks such as 两张 and 这份.
             const auto typed = FullPinyinSchema{}.parse_spelling(input.substr(offset), 4, cancelled);
-            std::vector<std::array<std::string_view, 3>> checked;
+            std::vector<std::array<std::string_view, 4>> checked;
             for (const auto& path : typed.paths) {
                 if (cancelled && cancelled()) return {};
                 if (path.match_kind != InputMatchKind::exact) continue;
-                for (std::size_t length = 2; length <= 3 && length + 2 <= path.syllables.size(); ++length) {
+                for (std::size_t length = 2; length <= 4 && length + 2 <= path.syllables.size(); ++length) {
+                    const bool has_link = path.syllables[length - 1].text == "de";
+                    if (length > 3 && !has_link) continue;
                     const auto syllables = std::span(path.syllables).first(length);
                     if (std::any_of(syllables.begin(), syllables.end(), [](const auto& syllable) { return !syllable.complete; })) break;
-                    std::array<std::string_view, 3> reading{};
+                    std::array<std::string_view, 4> reading{};
                     for (std::size_t i = 0; i < length; ++i) reading[i] = syllables[i].text;
                     if (std::find(checked.begin(), checked.end(), reading) != checked.end()) continue;
                     checked.push_back(reading);
                     const auto tail_begin = offset + path.syllables[length].begin;
                     if (input.size() - tail_begin < 4) continue;
-                    std::optional<LexiconTextEntry> strongest;
-                    for (const auto& entry : cache.lookup(std::span(reading).first(length))) {
-                        if (entry.text.size() != 3 * length || utf8_character_count(entry.text) != length) continue;
-                        // Allow a packed demonstrative/quantity/classifier
-                        // such as 那几个 only if each atom is a quantity.
-                        const bool stacked = length == 3 && has(atomic_role(entry.text.substr(0, 3)), Role::quantity) &&
-                            has(atomic_role(entry.text.substr(3, 3)), Role::quantity) &&
-                            has(atomic_role(entry.text.substr(6, 3)), Role::quantity);
-                        // 一些/不少 have an adjectival POS annotation but
-                        // function as prenominal quantifiers here.
-                        if (!stacked && !has(syntax_collocations::classify(entry.text), Role::quantity) &&
-                            entry.text != "一些" && entry.text != "不少") continue;
-                        if (!strongest || entry.frequency > strongest->frequency) strongest = entry;
+                    Modifier modifier{{}, {}, tail_begin, 0};
+                    const auto consider = [&](const std::string_view text, const std::uint32_t weight) {
+                        if (weight > modifier.frequency || (weight != 0 && weight == modifier.frequency && text < modifier.text)) {
+                            modifier.text = text;
+                            modifier.frequency = weight;
+                        }
+                    };
+                    const auto full_reading = std::span(reading).first(length);
+                    if (length <= 3) {
+                        for (const auto& entry : cache.lookup(full_reading)) {
+                            if (entry.text.size() != 3 * length || utf8_character_count(entry.text) != length) continue;
+                            // Allow a packed demonstrative/quantity/classifier
+                            // such as 那几个 only if each atom is a quantity.
+                            const bool stacked = length == 3 && has(atomic_role(entry.text.substr(0, 3)), Role::quantity) &&
+                                has(atomic_role(entry.text.substr(3, 3)), Role::quantity) &&
+                                has(atomic_role(entry.text.substr(6, 3)), Role::quantity);
+                            // 一些/不少 have an adjectival POS annotation but
+                            // function as prenominal quantifiers here.
+                            if (stacked || has(syntax_collocations::classify(entry.text), Role::quantity) ||
+                                entry.text == "一些" || entry.text == "不少") consider(entry.text, entry.frequency);
+                        }
                     }
-                    if (!strongest || strongest->frequency == 0) continue;
-                    Modifier modifier{strongest->text, {}, tail_begin, strongest->frequency};
+                    if (has_link && frequency(full_reading.last(1), "的") > 0) {
+                        // The explicit linker allows a lexicon-backed owner
+                        // and noun to remain separate. The dictionary needn't
+                        // contain every inflected surface phrase X 的.
+                        auto owners = cache.lookup(full_reading.first(length - 1));
+                        std::erase_if(owners, [&](const auto& entry) {
+                            return entry.text.size() != 3 * (length - 1) ||
+                                utf8_character_count(entry.text) != length - 1 || !is_possessor(entry.text);
+                        });
+                        retain_frequent_entries(owners, 6);
+                        for (const auto& owner : owners) {
+                            const auto surface = std::string(owner.text) + "的";
+                            const auto packed = frequency(full_reading, surface);
+                            // Missing packed rows remain competitive, but 的
+                            // itself must not donate its very high unigram weight.
+                            const auto fallback = owner.frequency > 0 ? std::max(1U, owner.frequency / 8) : 0U;
+                            consider(surface, std::max(packed, fallback));
+                        }
+                    }
+                    if (modifier.frequency == 0) continue;
                     for (const auto& syllable : syllables) modifier.syllables.push_back(
                         {syllable.text, offset + syllable.begin, offset + syllable.end, true});
                     modifiers.push_back(std::move(modifier));
@@ -1036,7 +1072,7 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
                 const auto score = candidate_unigram_score(verb_frequency) + candidate_unigram_score(noun_frequency) +
                     candidate_unigram_score(modifier.frequency) - 2 * kAdditionalSegmentPenalty -
                     candidate_input_match_penalty(path) + source_initial_bonus(parsed, path) + kAttestedBoundaryBonus;
-                Candidate candidate{std::string(verb) + std::string(modifier.text) + std::string(noun),
+                Candidate candidate{std::string(verb) + modifier.text + std::string(noun),
                     std::move(syllables), score, path.match_kind, source_segments(parsed, path), input.size(), 3};
                 candidate.segment_lengths = {head, marker_length, count - head};
                 const auto evidence = score + candidate_unigram_score(match.frequency) / 2;
