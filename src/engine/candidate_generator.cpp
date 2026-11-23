@@ -870,8 +870,8 @@ std::vector<ParsePath> dictionary_initial_paths(const ParseResult& parsed,
     return result;
 }
 
-// Recover [abbreviated verb] + [typed complement or nominal modifier] + [typed
-// object] only when the active dictionary independently attests V, O and VO.
+// Recover [abbreviated verb] + [typed complement?] + [typed nominal modifier?]
+// + [typed object] only when the active dictionary independently attests V, O and VO.
 // Probing VO directly avoids both the Cartesian parser's initial cap and
 // preferring a more frequent but unrelated verb from the same initials.
 std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
@@ -932,7 +932,7 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
                     path.syllables.end(), [](const auto& syllable) { return syllable.complete; });
             })) return {};
         if (cancelled && cancelled()) return {};
-        std::vector<Modifier> modifiers;
+        std::vector<Modifier> verb_modifiers;
         for (const auto& complement : complements) {
             auto tail_begin = offset;
             if (!consume(tail_begin, complement.first)) continue;
@@ -947,27 +947,26 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
                 {{std::string(complement.first), offset, offset + complement.first.size(), true}}, tail_begin, marker_frequency};
             if (marker_length == 2) modifier.syllables.push_back({std::string(complement.second), second_begin,
                 second_begin + complement.second.size(), true});
-            modifiers.push_back(std::move(modifier));
+            verb_modifiers.push_back(std::move(modifier));
         }
+        auto modifiers = verb_modifiers;
         if (input.size() - offset >= 8) {
             // Read only fully typed suffixes, independently of the bounded
             // initial-expansion beam. The existing POS data also recognizes
             // compound numeral/classifier chunks such as 两张 and 这份.
             const auto typed = FullPinyinSchema{}.parse_spelling(input.substr(offset), 4, cancelled);
-            std::vector<std::array<std::string_view, 4>> checked;
-            for (const auto& path : typed.paths) {
-                if (cancelled && cancelled()) return {};
-                if (path.match_kind != InputMatchKind::exact) continue;
-                for (std::size_t length = 2; length <= 4 && length + 2 <= path.syllables.size(); ++length) {
-                    const bool has_link = path.syllables[length - 1].text == "de";
+            const auto collect_nominal_modifiers = [&](const std::span<const Syllable> tail,
+                    const Modifier* verb_modifier, std::vector<std::array<std::string_view, 4>>& checked) {
+                for (std::size_t length = 2; length <= 4 && length + 2 <= tail.size(); ++length) {
+                    const bool has_link = tail[length - 1].text == "de";
                     if (length > 3 && !has_link) continue;
-                    const auto syllables = std::span(path.syllables).first(length);
+                    const auto syllables = tail.first(length);
                     if (std::any_of(syllables.begin(), syllables.end(), [](const auto& syllable) { return !syllable.complete; })) break;
                     std::array<std::string_view, 4> reading{};
                     for (std::size_t i = 0; i < length; ++i) reading[i] = syllables[i].text;
                     if (std::find(checked.begin(), checked.end(), reading) != checked.end()) continue;
                     checked.push_back(reading);
-                    const auto tail_begin = offset + path.syllables[length].begin;
+                    const auto tail_begin = offset + tail[length].begin;
                     if (input.size() - tail_begin < 4) continue;
                     Modifier modifier{{}, {}, tail_begin, 0};
                     const auto consider = [&](const std::string_view text, const std::uint32_t weight) {
@@ -1011,9 +1010,34 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
                         }
                     }
                     if (modifier.frequency == 0) continue;
+                    if (verb_modifier) {
+                        // A verb complement and one contiguous noun modifier
+                        // can coexist. Keep a single nominal frequency: a
+                        // frequent aspect particle is not a new lexical vote.
+                        modifier.text.insert(0, verb_modifier->text);
+                        modifier.syllables = verb_modifier->syllables;
+                    }
                     for (const auto& syllable : syllables) modifier.syllables.push_back(
                         {syllable.text, offset + syllable.begin, offset + syllable.end, true});
                     modifiers.push_back(std::move(modifier));
+                }
+            };
+            std::vector<std::vector<std::array<std::string_view, 4>>> checked(verb_modifiers.size() + 1);
+            for (const auto& path : typed.paths) {
+                if (cancelled && cancelled()) return {};
+                if (path.match_kind != InputMatchKind::exact) continue;
+                const std::span<const Syllable> syllables(path.syllables);
+                collect_nominal_modifiers(syllables, nullptr, checked.front());
+                for (std::size_t index = 0; index < verb_modifiers.size(); ++index) {
+                    const auto& verb_modifier = verb_modifiers[index];
+                    const auto used = verb_modifier.syllables.size();
+                    if (used + 4 > syllables.size() || offset + syllables[used].begin != verb_modifier.tail_begin ||
+                        !std::equal(verb_modifier.syllables.begin(), verb_modifier.syllables.end(), syllables.begin(),
+                            [offset](const auto& absolute, const auto& relative) {
+                                return relative.complete && relative.text == absolute.text &&
+                                    offset + relative.begin == absolute.begin && offset + relative.end == absolute.end;
+                            })) continue;
+                    collect_nominal_modifiers(syllables.subspan(used), &verb_modifier, checked[index + 1]);
                 }
             }
         }
