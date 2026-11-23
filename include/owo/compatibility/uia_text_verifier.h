@@ -7,12 +7,85 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 
 namespace owo::compatibility {
-struct UiaCaretProof {Resolution access{};HRESULT result{E_ACCESSDENIED};};
+struct UiaCaretProof {
+    Resolution access{};
+    HRESULT result{E_ACCESSDENIED};
+    std::optional<RECT> anchor;
+};
+
+// UIA uses physical screen coordinates. Only trust a caret contained by the
+// proven editor; a provider may instead return an empty or whole-window range.
+[[nodiscard]] inline std::optional<RECT> candidate_edit_geometry(RECT editor,
+    const std::optional<RECT>& caret = {}) noexcept {
+    if (IsRectEmpty(&editor)) return {};
+    if (caret && caret->left >= editor.left && caret->right <= editor.right &&
+        caret->top >= editor.top && caret->bottom <= editor.bottom &&
+        caret->left <= caret->right && caret->top < caret->bottom &&
+        static_cast<long long>(caret->right) - caret->left <=
+            2 * (static_cast<long long>(caret->bottom) - caret->top)) return caret;
+    // A WinUI editor can expose its box but no empty-caret rectangle. Align
+    // below that box rather than covering it or snapping to a screen corner.
+    editor.right = editor.left;
+    return editor;
+}
+
+[[nodiscard]] inline std::optional<RECT> inspect_uia_candidate_geometry(
+    IUIAutomationElement* element, DWORD expected_pid, IUIAutomationTextRange* caret = nullptr) {
+    int pid{};
+    CONTROLTYPEID type{};
+    BOOL focused=FALSE, password=TRUE, enabled=FALSE, offscreen=TRUE;
+    RECT editor{};
+    if (!element || element->get_CachedProcessId(&pid) != S_OK || pid != static_cast<int>(expected_pid) ||
+        element->get_CachedIsPassword(&password) != S_OK || password ||
+        element->get_CachedIsEnabled(&enabled) != S_OK || !enabled ||
+        element->get_CurrentControlType(&type) != S_OK || type != UIA_EditControlTypeId ||
+        element->get_CurrentHasKeyboardFocus(&focused) != S_OK || !focused ||
+        element->get_CurrentIsOffscreen(&offscreen) != S_OK || offscreen ||
+        element->get_CurrentBoundingRectangle(&editor) != S_OK || IsRectEmpty(&editor)) return {};
+    std::optional<RECT> position;
+    if (caret) {
+        SAFEARRAY* array{};
+        const auto status = caret->GetBoundingRectangles(&array);
+        VARTYPE element_type{};
+        if (status == S_OK && array && SafeArrayGetDim(array) == 1 &&
+            SafeArrayGetVartype(array, &element_type) == S_OK && element_type == VT_R8 &&
+            SafeArrayGetElemsize(array) == sizeof(double)) {
+            LONG lower{}, upper{};
+            if (SafeArrayGetLBound(array, 1, &lower) == S_OK &&
+                SafeArrayGetUBound(array, 1, &upper) == S_OK &&
+                static_cast<long long>(upper) - lower == 3) {
+                double values[4]{};
+                bool valid = true;
+                for (LONG i = 0; i < 4; ++i) {
+                    LONG index = lower + i;
+                    if (SafeArrayGetElement(array, &index, &values[i]) != S_OK || !std::isfinite(values[i])) {
+                        valid = false;
+                        break;
+                    }
+                }
+                const auto left = std::floor(values[0]), top = std::floor(values[1]);
+                const auto right = std::ceil(values[0] + values[2]), bottom = std::ceil(values[1] + values[3]);
+                if (valid && left >= (std::numeric_limits<LONG>::min)() &&
+                    top >= (std::numeric_limits<LONG>::min)() && right <= (std::numeric_limits<LONG>::max)() &&
+                    bottom <= (std::numeric_limits<LONG>::max)() && left <= right && top < bottom) {
+                    position = RECT{static_cast<LONG>(left), static_cast<LONG>(top),
+                        static_cast<LONG>(right), static_cast<LONG>(bottom)};
+                }
+            }
+        }
+        if (array) SafeArrayDestroy(array);
+    }
+    if (element->get_CurrentHasKeyboardFocus(&focused) != S_OK || !focused) return {};
+    return candidate_edit_geometry(editor, position);
+}
 
 [[nodiscard]] inline Resolution evaluate_uia_focused_edit(bool same_process, bool focused,
     CONTROLTYPEID type, const VARIANT& password, const VARIANT& enabled, const VARIANT& read_only) noexcept {
@@ -53,7 +126,8 @@ struct UiaCaretProof {Resolution access{};HRESULT result{E_ACCESSDENIED};};
     return proof;
 }
 
-[[nodiscard]] inline UiaCaretProof inspect_uia_text_caret(IUIAutomationElement* element,DWORD expected_pid,bool cached=false){
+[[nodiscard]] inline UiaCaretProof inspect_uia_text_caret(IUIAutomationElement* element,DWORD expected_pid,
+    bool cached=false,bool candidate_geometry=false){
     UiaCaretProof proof;
     if(!element)return proof;
     int pid{};BOOL password=TRUE,enabled=FALSE;
@@ -76,6 +150,8 @@ struct UiaCaretProof {Resolution access{};HRESULT result{E_ACCESSDENIED};};
     proof.access=evaluate_edit({true,active!=FALSE,true,proof.result==S_OK&&value.vt==VT_BOOL,
         enabled!=FALSE,password!=FALSE,value.vt==VT_BOOL&&value.boolVal!=VARIANT_FALSE});
     VariantClear(&value);
+    if(candidate_geometry && proof.access.decision==Decision::allowed)
+        proof.anchor=inspect_uia_candidate_geometry(element,expected_pid,caret.Get());
     return proof;
 }
 // Demand-driven, bounded metadata verification. No editor COM interfaces or
@@ -88,6 +164,9 @@ public:
         ULONGLONG captured{}, revision{};
         Resolution access{}; HRESULT result{E_PENDING};
         bool ready{}, typing_only{}, allow_scope_fallback{};
+        bool geometry_requested{};
+        ULONGLONG geometry_revision{};
+        std::optional<RECT> anchor;
     };
     using Probe = Proof (*)(Proof);
     explicit UiaTextVerifier(Probe probe = nullptr) : state_(std::make_shared<State>()) {
@@ -109,10 +188,18 @@ public:
         state_->wanted = {};
         state_->proof = {};
         state_->retry_after = 0;
+        state_->geometry_until = 0;
         ++state_->revision;
         state_->ready.notify_one();
     }
-    [[nodiscard]] Proof snapshot(HWND focus,DWORD pid,DWORD thread){
+    void invalidate_candidate_geometry() {
+        std::lock_guard lock(state_->mutex);
+        state_->geometry_until = 0;
+        ++state_->geometry_revision;
+        state_->proof.anchor.reset();
+        state_->proof.geometry_requested = false;
+    }
+    [[nodiscard]] Proof snapshot(HWND focus,DWORD pid,DWORD thread,bool candidate_geometry=false){
         if (!focus || !pid || !thread) return {};
         auto& state = *state_;
         std::lock_guard lock(state.mutex);
@@ -121,12 +208,15 @@ public:
             state.wanted = {focus,pid,thread,0,++state.revision};
             state.proof = {};
             state.retry_after = 0;
+            state.geometry_until = 0;
         }
+        if (candidate_geometry) state.geometry_until = now + 230;
         const auto result = current(state.proof, focus, pid, thread, state.revision, now)
             ? state.proof : Proof{};
         // At most one pending refresh. A slow verifier must not be retried on
         // every key: throttle from completion, including timeouts.
-        if ((!result.ready || now - result.captured >= 100) && !state.wanted.captured &&
+        if ((!result.ready || (candidate_geometry && !result.geometry_requested) ||
+                now - result.captured >= 100) && !state.wanted.captured &&
             now >= state.retry_after) {
             state.wanted.captured = now;
             if (!state.running && !start_worker()) state.wanted.captured = 0;
@@ -143,6 +233,7 @@ public:
         target.result = wrapper || msaa.resolution.decision == Decision::unknown ? uia.result : msaa.result;
         target.typing_only = wrapper && target.access.decision == Decision::allowed;
         target.allow_scope_fallback = !wrapper && target.access.decision == Decision::unknown;
+        if (target.access.decision == Decision::allowed) target.anchor = uia.anchor;
         return target;
     }
 private:
@@ -151,7 +242,7 @@ private:
         std::condition_variable ready;
         bool stopping{}, running{};
         Proof wanted{}, proof{};
-        ULONGLONG revision{}, retry_after{};
+        ULONGLONG revision{}, retry_after{}, geometry_until{}, geometry_revision{};
         Probe test_probe{};
     };
     struct Run { std::shared_ptr<State> state; HMODULE module{}; };
@@ -213,7 +304,7 @@ private:
         Microsoft::WRL::ComPtr<IUIAutomationElement> element;
         const auto result=automation->GetFocusedElementBuildCache(cache,&element);
         if(FAILED(result)||!element)return {{},result};
-        auto verified=inspect_uia_text_caret(element.Get(),target.pid,true);
+        auto verified=inspect_uia_text_caret(element.Get(),target.pid,true,target.geometry_requested);
         if(verified.access.decision==Decision::unknown){
             const auto focused_edit=inspect_uia_focused_edit(element.Get(),target.pid);
             if(focused_edit.access.decision!=Decision::unknown)verified=focused_edit;
@@ -225,6 +316,8 @@ private:
                 if(alternative.access.decision!=Decision::unknown)verified=alternative;
             }
         }
+        if(target.geometry_requested && !verified.anchor && verified.access.decision==Decision::allowed)
+            verified.anchor=inspect_uia_candidate_geometry(element.Get(),target.pid);
         return verified;
     }
     static void work(State& state) {
@@ -257,6 +350,8 @@ private:
             }
             auto target=state.wanted;
             target.captured=GetTickCount64();
+            target.geometry_requested=state.geometry_until >= target.captured;
+            target.geometry_revision=state.geometry_revision;
             lock.unlock();
             Proof value;
             if (state.test_probe) value = state.test_probe(target);
@@ -264,7 +359,8 @@ private:
                 const auto msaa=inspect_accessible_edit(target.focus,target.pid,target.thread);
                 const bool wrapper=can_verify_wrapper(msaa);
                 UiaCaretProof uia;
-                if ((wrapper || msaa.resolution.decision==Decision::unknown) && focus_matches(target)) {
+                if ((wrapper || msaa.resolution.decision==Decision::unknown ||
+                    (target.geometry_requested && msaa.resolution.decision==Decision::allowed)) && focus_matches(target)) {
                     if (!uia_attempted) {
                         uia_attempted = true;
                         const auto created=CoCreateInstance(__uuidof(CUIAutomation8),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation));
@@ -283,6 +379,10 @@ private:
             lock.lock();
             if (state.revision==target.revision && !state.stopping) {
                 state.wanted.captured=0;
+                if (target.geometry_revision != state.geometry_revision) {
+                    value.anchor.reset();
+                    value.geometry_requested=false;
+                }
                 const auto now=GetTickCount64();
                 if (value.ready && current(value,target.focus,target.pid,target.thread,target.revision,now))
                     state.proof=value;

@@ -731,8 +731,11 @@ std::optional<RECT> read_candidate_caret(ITfContext* context, TfEditCookie cooki
         SUCCEEDED(range->Collapse(cookie, selection.style.ase == TF_AE_START ? TF_ANCHOR_START : TF_ANCHOR_END))) {
         RECT bounds{};
         BOOL clipped = FALSE;
+        RECT host_bounds{};
         if (view->GetTextExt(cookie, range.Get(), &bounds, &clipped) == S_OK &&
-            !clipped && valid_candidate_anchor(bounds) &&
+            !clipped && GetWindowRect(host, &host_bounds) && candidate_anchor_in_host(bounds, host_bounds) &&
+            static_cast<long long>(bounds.right) - bounds.left <=
+                2 * (static_cast<long long>(bounds.bottom) - bounds.top) &&
             MonitorFromPoint({bounds.left, bounds.top}, MONITOR_DEFAULTTONULL)) return bounds;
     }
     return native_candidate_caret(host);
@@ -6198,6 +6201,23 @@ void TextService::clear_deferred_punctuation() noexcept {
     release_interface(deferred_punctuation_context_);
 }
 
+std::optional<RECT> TextService::read_uia_candidate_anchor(HWND host) {
+    // This only schedules (or consumes the result of) a bounded worker query.
+    // Never call an accessibility provider synchronously from a TSF edit lock.
+    GUITHREADINFO info{sizeof(info)};
+    const auto thread = GetCurrentThreadId();
+    DWORD pid{};
+    if (!context_verifier_ || !host || !foreground_focus_ || !GetGUIThreadInfo(thread, &info) ||
+        !info.hwndFocus || GetWindowThreadProcessId(info.hwndFocus, &pid) != thread ||
+        pid != GetCurrentProcessId() || GetAncestor(info.hwndFocus, GA_ROOT) != host ||
+        !IsWindowEnabled(host) || !IsWindowEnabled(info.hwndFocus)) return {};
+    const auto result = context_verifier_->snapshot(info.hwndFocus, pid, thread, true);
+    RECT host_bounds{};
+    if (!result.ready || !result.anchor || !GetWindowRect(host, &host_bounds) ||
+        !candidate_anchor_in_host(*result.anchor, host_bounds)) return {};
+    return result.anchor;
+}
+
 void TextService::update_candidate_anchor(ITfContext* context) {
     if (!context) return;
     const auto host = GetForegroundWindow();
@@ -6211,7 +6231,10 @@ void TextService::update_candidate_anchor(ITfContext* context) {
         context->RequestEditSession(client_id_, session, TF_ES_SYNC | TF_ES_READ, &session_result);
         session->Release();
     }
-    if (GetForegroundWindow() == host) (void)apply_candidate_anchor(bounds, host);
+    if (GetForegroundWindow() == host) {
+        if (!bounds) bounds = read_uia_candidate_anchor(host);
+        (void)apply_candidate_anchor(bounds, host);
+    }
 }
 
 bool TextService::apply_candidate_anchor(std::optional<RECT> bounds, HWND host) noexcept {
@@ -6238,20 +6261,22 @@ bool TextService::apply_candidate_anchor(std::optional<RECT> bounds, HWND host) 
 void TextService::poll_candidate_anchor() {
     if (!foreground_focus_ || !thread_manager_ || !message_window_) return;
     const auto host = GetForegroundWindow();
-    const auto use_native_if_stale = [this, host] {
+    const auto use_fallback_if_stale = [this, host] {
         if (candidate_anchor_ && candidate_anchor_host_ == host &&
             GetTickCount64() - candidate_anchor_stamp_ < kCandidateAnchorGraceMs) return;
-        if (apply_candidate_anchor(native_candidate_caret(host), host)) update_candidate_placement(false);
+        auto bounds = native_candidate_caret(host);
+        if (!bounds) bounds = read_uia_candidate_anchor(host);
+        if (apply_candidate_anchor(bounds, host)) update_candidate_placement(false);
     };
     if (candidate_anchor_probe_pending_) {
-        use_native_if_stale();
+        use_fallback_if_stale();
         return;
     }
     Microsoft::WRL::ComPtr<ITfDocumentMgr> document;
     Microsoft::WRL::ComPtr<ITfContext> context;
     if (FAILED(thread_manager_->GetFocus(&document)) || !document ||
         FAILED(document->GetTop(&context)) || !context) {
-        use_native_if_stale();
+        use_fallback_if_stale();
         return;
     }
     const auto ticket = candidate_anchor_ticket_;
@@ -6260,7 +6285,8 @@ void TextService::poll_candidate_anchor() {
     auto* edit = new (std::nothrow) SchemeEditSession(context.Get(), [this, context, ticket, generation, host](TfEditCookie cookie) {
         if (ticket != candidate_anchor_ticket_ || generation != context_generation_ || !foreground_focus_ ||
             GetForegroundWindow() != host || !plugin_context_is_current(context.Get())) return S_FALSE;
-        const auto bounds = read_candidate_caret(context.Get(), cookie, host);
+        auto bounds = read_candidate_caret(context.Get(), cookie, host);
+        if (!bounds) bounds = read_uia_candidate_anchor(host);
         if (ticket == candidate_anchor_ticket_ && generation == context_generation_ && GetForegroundWindow() == host &&
             apply_candidate_anchor(bounds, host)) PostMessageW(message_window_, kCandidatePlacementChanged, 0, 0);
         return S_OK;
@@ -6271,7 +6297,7 @@ void TextService::poll_candidate_anchor() {
     const auto status = edit ? context->RequestEditSession(client_id_, edit, TF_ES_ASYNCDONTCARE | TF_ES_READ, &result) : E_OUTOFMEMORY;
     if (edit) edit->Release();
     else candidate_anchor_probe_pending_ = false;
-    if (FAILED(status) || result != S_OK) use_native_if_stale();
+    if (FAILED(status) || result != S_OK) use_fallback_if_stale();
 }
 
 void TextService::reset_learning_chain() {
@@ -6483,6 +6509,7 @@ void TextService::clear_composition(bool keep_plugin_session) {
     unicode_category_scroll_offset_dip_ = 0.0F;
     candidate_anchor_.reset();
     candidate_anchor_host_ = nullptr;
+    if (context_verifier_) context_verifier_->invalidate_candidate_geometry();
     alt_code_preview_active_ = false;
     alt_code_digits_.clear();
     alt_code_preview_items_.clear();

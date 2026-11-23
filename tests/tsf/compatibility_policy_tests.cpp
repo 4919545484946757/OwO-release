@@ -19,6 +19,7 @@ owo::compatibility::UiaTextVerifier::Proof slow_provider(owo::compatibility::Uia
     ++provider_completed;
     target.ready = true;
     target.access = {owo::compatibility::Decision::allowed, owo::compatibility::Reason::verified};
+    if (target.geometry_requested) target.anchor = RECT{24, 36, 24, 56};
     return target;
 }
 }
@@ -37,19 +38,32 @@ int main() {
     check(!UiaTextVerifier::current(sample,handle,10,21,1,1050),"wrong UIA thread rejected");
     check(!UiaTextVerifier::current(sample,nullptr,10,20,1,1050),"wrong UIA focus rejected");
     check(!UiaTextVerifier::current(sample,handle,10,20,1,999),"invalid UIA clock rejected");
+    const RECT editor{-1300, 115, -990, 148}, caret{-1284, 121, -1284, 141};
+    const auto positioned = candidate_edit_geometry(editor, caret);
+    const auto zero_height = candidate_edit_geometry(editor, RECT{-1284, 131, -1284, 131});
+    const auto outside = candidate_edit_geometry(editor, RECT{-1400, 121, -1400, 141});
+    const auto wide = candidate_edit_geometry(editor, editor);
+    const RECT below_editor{-1300, 115, -1300, 148};
+    check(positioned && EqualRect(&*positioned, &caret),"active zero-width caret inside edit on a secondary monitor");
+    check(zero_height && outside && wide && EqualRect(&*zero_height, &below_editor) &&
+          EqualRect(&*outside, &below_editor) && EqualRect(&*wide, &below_editor),
+          "empty, off-editor or whole-editor caret falls back to edit bounds");
+    check(!candidate_edit_geometry({0, 0, 0, 0}),"missing editor bounds never create an anchor");
     AccessibleEditEvidence denied;
     denied.result = S_OK;
     denied.resolution = {Decision::denied, Reason::password};
-    const UiaCaretProof allowed_uia{{Decision::allowed,Reason::verified},S_OK};
+    const UiaCaretProof allowed_uia{{Decision::allowed,Reason::verified},S_OK,caret};
     const auto protected_proof = UiaTextVerifier::policy(sample,denied,allowed_uia);
     check(protected_proof.ready && protected_proof.access.reason == Reason::password &&
-          !protected_proof.allow_scope_fallback && !protected_proof.typing_only,
+          !protected_proof.allow_scope_fallback && !protected_proof.typing_only &&
+          !protected_proof.anchor,
           "explicit password evidence cannot be downgraded by another provider");
     denied.role=ROLE_SYSTEM_CLIENT;
     denied.state=STATE_SYSTEM_FOCUSED|STATE_SYSTEM_INVISIBLE;
     denied.resolution={Decision::denied,Reason::disabled};
     const auto wrapper = UiaTextVerifier::policy(sample,denied,allowed_uia);
-    check(wrapper.typing_only && !wrapper.allow_scope_fallback,"verified wrapper permits ordinary typing only");
+    check(wrapper.typing_only && !wrapper.allow_scope_fallback && wrapper.anchor &&
+        EqualRect(&*wrapper.anchor, &caret),"verified wrapper permits ordinary typing and focus-bound geometry only");
     check(!UiaTextVerifier::policy(sample,denied,{}).allow_scope_fallback,"unverified wrapper remains blocked");
     denied.resolution.reason=Reason::focus_mismatch;
     check(UiaTextVerifier::policy(sample,denied,allowed_uia).access.reason==Reason::focus_mismatch,
@@ -186,6 +200,18 @@ int main() {
         Sleep(5);
     }
     check(current_replacement,"late metadata for retired focus cannot overwrite the fresh result");
+    bool geometry_ready=false;
+    const auto geometry_deadline=GetTickCount64()+550;
+    while(GetTickCount64()<geometry_deadline){
+        const auto result=next->snapshot(replacement_handle,10,20,true);
+        if(result.anchor){geometry_ready=true;break;}
+        Sleep(5);
+    }
+    check(geometry_ready,"geometry demand refreshes metadata off the caller thread");
+    next->invalidate_candidate_geometry();
+    const auto geometry_discarded=next->snapshot(replacement_handle,10,20);
+    check(geometry_discarded.ready && geometry_discarded.access.decision==Decision::allowed &&
+          !geometry_discarded.anchor,"retired composition discards geometry, not ordinary typing metadata");
     next.reset();
     // All fake waiters have observed the signalled event; leave the process
     // handle valid until exit for any worker concurrently retiring.

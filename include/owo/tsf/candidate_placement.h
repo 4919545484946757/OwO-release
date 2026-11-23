@@ -12,6 +12,13 @@ inline bool valid_candidate_anchor(const RECT& rect) noexcept {
     return rect.left <= rect.right && rect.top < rect.bottom;
 }
 
+inline bool candidate_anchor_in_host(const RECT& anchor, const RECT& host) noexcept {
+    // IntersectRect treats the usual zero-width caret as empty; use inclusive X.
+    return valid_candidate_anchor(anchor) && !IsRectEmpty(&host) &&
+           anchor.left >= host.left && anchor.right <= host.right &&
+           anchor.top >= host.top && anchor.bottom <= host.bottom;
+}
+
 // An auto-hidden taskbar can slide into rcWork without resizing the work
 // area. Only exclude monitor-edge bars; an unrelated overlap is not an inset.
 inline RECT exclude_candidate_edge_bar(RECT work, const RECT& monitor,

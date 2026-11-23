@@ -16,7 +16,10 @@ int main() {
     const auto revealed = exclude_candidate_edge_bar(monitor, monitor, {-1920,1032,0,1080});
     const auto vertical = exclude_candidate_edge_bar(monitor, monitor, {-1920,0,-1860,1080});
     const auto normal = exclude_candidate_edge_bar(work, monitor, {-1920,1040,0,1080});
+    const RECT host_bounds{-1825, 55, -520, 450};
     if (valid_candidate_anchor({}) || !valid_candidate_anchor({-5,1000,-5,1020}) ||
+        !candidate_anchor_in_host({-1800,100,-1800,120}, host_bounds) ||
+        candidate_anchor_in_host({-1920,100,-1920,120}, host_bounds) ||
         !same_candidate_position(point("bottom-right"), {-488,872}) ||
         !same_candidate_position(point("bottom-left"), {-1912,872}) ||
         !same_candidate_position(point("top-right"), {-488,8}) ||

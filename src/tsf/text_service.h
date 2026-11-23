@@ -206,6 +206,7 @@ private:
     void update_candidate_placement(bool redraw);
     void advance_candidate_position();
     void poll_candidate_anchor();
+    [[nodiscard]] std::optional<RECT> read_uia_candidate_anchor(HWND host);
     bool apply_candidate_anchor(std::optional<RECT>, HWND host) noexcept;
     bool publish_candidate_ui();
     void end_candidate_ui() noexcept;
