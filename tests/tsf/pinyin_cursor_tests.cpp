@@ -22,6 +22,19 @@ int main() {
     using owo::tsf::preview_character_for_input_index;
     using owo::tsf::preview_index_for_input_cursor;
 
+    // A tap is dispatched by TSF. This clock controls only the subsequent
+    // steps, with no early move and no replay of missed timer ticks.
+    owo::tsf::PinyinCursorHold hold;
+    hold.start(-1, 1000);
+    if (hold.direction() != -1 || hold.take_step(1179) || !hold.take_step(1180) ||
+        hold.take_step(1180) || hold.take_step(1219) || !hold.take_step(1220)) return 8;
+    if (hold.native_step_due(1239) || !hold.native_step_due(1240)) return 9;
+    if (!hold.take_step(1500) || hold.take_step(1501)) return 10;
+    hold.stop();
+    if (hold.direction() != 0 || hold.take_step(2000) || !hold.native_step_due(2000)) return 11;
+    hold.start(1, 2000);
+    if (hold.direction() != 1 || hold.take_step(2179) || !hold.take_step(2180)) return 12;
+
     struct PreviewCase { std::wstring_view input, segmented, expected; };
     for (const auto& test : {
              PreviewCase{L"nihao'", L"ni'hao", L"ni'hao'"},

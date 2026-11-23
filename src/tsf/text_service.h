@@ -10,6 +10,7 @@
 #include "owo/tsf/input_method_session.h"
 #include "owo/tsf/composition_learning.h"
 #include "owo/tsf/expanded_candidate_pages.h"
+#include "owo/tsf/pinyin_cursor.h"
 #include "owo/tsf/backdrop_snapshot.h"
 #include "owo/compatibility/uia_text_verifier.h"
 #include "inline_preedit.h"
@@ -266,6 +267,12 @@ private:
     void handle_candidate_result(CandidateResult* result);
     void update_candidate_window();
     void move_pinyin_cursor(int direction);
+    void move_pinyin_cursor_from_shortcut(int direction, WPARAM key, LPARAM flags);
+    [[nodiscard]] WPARAM pinyin_cursor_hold_key() const noexcept;
+    [[nodiscard]] bool pinyin_cursor_hold_available() const noexcept;
+    void cancel_pinyin_cursor_hold() noexcept;
+    void observe_pinyin_cursor_hold_key(WPARAM key, LPARAM flags) noexcept;
+    void poll_pinyin_cursor_hold();
     HRESULT move_document_caret(ITfContext* context, WPARAM key, bool select);
     [[nodiscard]] bool has_composition() const noexcept;
     [[nodiscard]] std::wstring staged_text() const;
@@ -411,6 +418,9 @@ private:
     HWND message_window_{nullptr};
     HWND candidate_shadow_window_{nullptr};
     HWND candidate_window_{nullptr};
+    PinyinCursorHold pinyin_cursor_hold_;
+    HWND pinyin_cursor_hold_focus_{};
+    HWND pinyin_cursor_hold_foreground_{};
     bool candidate_resize_in_progress_{};
     POINT candidate_present_position_{};
     SIZE candidate_present_size_{};

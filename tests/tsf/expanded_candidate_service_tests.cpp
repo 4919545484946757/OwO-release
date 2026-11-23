@@ -69,6 +69,21 @@ struct ExpandedCandidateTestAccess {
             BOOL eaten = FALSE;
             return SUCCEEDED(service->OnKeyDown(nullptr, key, 0, &eaten)) && eaten;
         };
+        if (!press(VK_LEFT) || service->input_cursor_ != 4 || service->pinyin_cursor_hold_key() ||
+            !press(VK_RIGHT) || service->input_cursor_ != 5 || service->pinyin_cursor_hold_key()) return 201;
+        BOOL arrow_up_eaten = TRUE;
+        service->pinyin_cursor_hold_.start(-1, GetTickCount64());
+        if (FAILED(service->OnTestKeyUp(nullptr, VK_LEFT, 0, &arrow_up_eaten)) || arrow_up_eaten ||
+            service->pinyin_cursor_hold_key()) return 202;
+        service->pinyin_cursor_hold_.start(1, GetTickCount64());
+        service->observe_pinyin_cursor_hold_key(VK_SHIFT, 0);
+        if (service->pinyin_cursor_hold_key()) return 203;
+        service->pinyin_cursor_hold_.start(-1, GetTickCount64());
+        service->poll_pinyin_cursor_hold(); // an absent preview/focus must retire a pending hold
+        if (service->pinyin_cursor_hold_key() || service->input_cursor_ != 5) return 204;
+        service->pinyin_cursor_hold_.start(-1, GetTickCount64());
+        service->hide_candidate_windows();
+        if (service->pinyin_cursor_hold_key()) return 205;
         // Exercise actual dispatch with modifier state, not just stored strings.
         service->shortcut_config_.separator_shortcuts = {"Shift+Backslash"};
         BYTE modifiers[256]{};

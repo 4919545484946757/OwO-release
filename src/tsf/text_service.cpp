@@ -105,6 +105,8 @@ constexpr UINT kCandidateUndoProbeMs = 20;
 constexpr UINT kCandidateUndoWaitMs = 800;
 constexpr UINT_PTR kSchemePickerTimer = 0x4f5a;
 constexpr UINT_PTR kCandidatePositionTimer = 0x4f5b;
+constexpr UINT_PTR kPinyinCursorHoldTimer = 0x4f5c;
+constexpr UINT kPinyinCursorHoldPollMs = 15;
 constexpr UINT kCandidatePlacementChanged = WM_APP + 10;
 constexpr UINT kCandidatePlacementReflow = WM_APP + 11;
 constexpr ULONGLONG kCandidateAnchorGraceMs = 280;
@@ -427,6 +429,14 @@ std::wstring unicode_code_label(const std::uint32_t codepoint) {
 
 bool key_down(const int key) noexcept {
     return (GetKeyState(key) & 0x8000) != 0;
+}
+
+bool asynchronous_key_down(const int key) noexcept {
+    return (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
+bool was_key_down(const LPARAM flags) noexcept {
+    return (static_cast<ULONG_PTR>(flags) & (1ULL << 30)) != 0;
 }
 
 bool is_control_key(const WPARAM key) noexcept {
@@ -1348,6 +1358,7 @@ bool TextService::should_eat_key(const WPARAM key) const noexcept {
 
 HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnTestKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
+    observe_pinyin_cursor_hold_key(key, flags);
     refresh_shortcut_config();
     if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     if (!scheme_keyboard_hook_ && (is_control_key(key) || key == VK_SPACE)) sync_scheme_keyboard_hook();
@@ -1370,6 +1381,7 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags
 
 HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
+    observe_pinyin_cursor_hold_key(key, flags);
     struct InputTimingReset {
         std::uint64_t& value; std::uint64_t previous;
         ~InputTimingReset() { value = previous; }
@@ -1511,10 +1523,10 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
         clear_composition();
     } else if (has_composition() && shortcut_config_.cursor_left_shortcut_enabled &&
                shortcut_matches(shortcut_config_.cursor_left_shortcuts, key)) {
-        move_pinyin_cursor(-1);
+        move_pinyin_cursor_from_shortcut(-1, key, flags);
     } else if (has_composition() && shortcut_config_.cursor_right_shortcut_enabled &&
                shortcut_matches(shortcut_config_.cursor_right_shortcuts, key)) {
-        move_pinyin_cursor(1);
+        move_pinyin_cursor_from_shortcut(1, key, flags);
     } else if (!input_buffer_.empty() && shortcut_config_.previous_page_shortcut_enabled &&
                shortcut_matches(shortcut_config_.previous_page_shortcuts, key)) {
         move_candidate_page_from_shortcut(-1);
@@ -1740,6 +1752,7 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
 
 HRESULT TextService::OnTestKeyUp(ITfContext*, const WPARAM key, LPARAM, BOOL* eaten) {
     if (eaten == nullptr) return E_POINTER;
+    if (key == pinyin_cursor_hold_key()) cancel_pinyin_cursor_hold();
     *eaten = ((is_alt_key(key) && alt_code_preview_active_) ||
               (key == VK_SPACE && scheme_picker_.space_latched())) ? TRUE : FALSE;
     return S_OK;
@@ -1747,6 +1760,7 @@ HRESULT TextService::OnTestKeyUp(ITfContext*, const WPARAM key, LPARAM, BOOL* ea
 
 HRESULT TextService::OnKeyUp(ITfContext* context, const WPARAM key, LPARAM, BOOL* eaten) { activation_trace("OnKeyUp", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
+    if (key == pinyin_cursor_hold_key()) cancel_pinyin_cursor_hold();
     if (key == VK_SPACE) {
         *eaten = scheme_picker_.space_latched() ? TRUE : FALSE;
         scheme_picker_.release_space();
@@ -1837,6 +1851,7 @@ HRESULT TextService::initialize_windows() {
 }
 
 void TextService::destroy_windows() noexcept {
+    cancel_pinyin_cursor_hold();
     cancel_scheme_picker();
     if (scheme_picker_window_) DestroyWindow(std::exchange(scheme_picker_window_, nullptr));
     discard_rendering();
@@ -2722,6 +2737,7 @@ void TextService::update_candidate_shadow() noexcept {
 }
 
 void TextService::hide_candidate_windows(bool retire_ui) noexcept {
+    cancel_pinyin_cursor_hold();
     if (retire_ui) end_candidate_ui();
     if (message_window_) {
         KillTimer(message_window_, kCandidateWindowOrderTimer);
@@ -3489,6 +3505,10 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     }
     if (message == WM_TIMER && wparam == kCandidatePositionTimer && service != nullptr) {
         service->advance_candidate_position(); return 0;
+    }
+    if (message == WM_TIMER && wparam == kPinyinCursorHoldTimer && service != nullptr &&
+        window == service->message_window_) {
+        service->poll_pinyin_cursor_hold(); return 0;
     }
     if ((message == kCandidatePlacementChanged || message == kCandidatePlacementReflow) &&
         service != nullptr && window == service->message_window_) {
@@ -5803,6 +5823,81 @@ void TextService::move_pinyin_cursor(const int direction) {
         InvalidateRect(candidate_window_, nullptr, FALSE);
 }
 
+WPARAM TextService::pinyin_cursor_hold_key() const noexcept {
+    const auto direction = pinyin_cursor_hold_.direction();
+    return direction < 0 ? VK_LEFT : direction > 0 ? VK_RIGHT : 0;
+}
+
+bool TextService::pinyin_cursor_hold_available() const noexcept {
+    return message_window_ && candidate_window_ && IsWindowVisible(candidate_window_) &&
+        foreground_focus_ && chinese_mode_ && shortcut_config_.input_scheme == "full_pinyin" &&
+        (!input_buffer_.empty() || !staged_candidates_.empty()) && candidate_preview_visible() &&
+        !unicode_palette_visible_ && !alt_code_preview_active_ && !selection_assistant_.active() &&
+        !agent_trust_pending_ && !agent_response_visible_;
+}
+
+void TextService::cancel_pinyin_cursor_hold() noexcept {
+    if (pinyin_cursor_hold_.direction() && message_window_)
+        KillTimer(message_window_, kPinyinCursorHoldTimer);
+    pinyin_cursor_hold_.stop();
+    pinyin_cursor_hold_focus_ = pinyin_cursor_hold_foreground_ = nullptr;
+}
+
+void TextService::observe_pinyin_cursor_hold_key(const WPARAM key, const LPARAM flags) noexcept {
+    if (pinyin_cursor_hold_.direction() && (key != pinyin_cursor_hold_key() || !was_key_down(flags)))
+        cancel_pinyin_cursor_hold();
+}
+
+void TextService::move_pinyin_cursor_from_shortcut(const int direction, const WPARAM key, const LPARAM flags) {
+    const auto now = GetTickCount64();
+    const bool repeated = was_key_down(flags);
+    if (repeated && key == pinyin_cursor_hold_key()) {
+        const bool step = pinyin_cursor_hold_.native_step_due(now);
+        cancel_pinyin_cursor_hold();
+        if (!step) return;
+    }
+    move_pinyin_cursor(direction); // short tap still moves exactly one position
+    const auto arrow_key = static_cast<WPARAM>(direction < 0 ? VK_LEFT : VK_RIGHT);
+    if (repeated || key != arrow_key || command_modifier_down() || key_down(VK_SHIFT) ||
+        !pinyin_cursor_hold_available()) return;
+    const auto cursor = composition_cursor();
+    if (direction < 0 ? cursor == 0 : cursor >= staged_candidates_.size() + input_buffer_.size()) return;
+    const auto focus = GetFocus();
+    const auto foreground = GetForegroundWindow();
+    if (!focus || !has_scheme_keyboard_focus(foreground)) return;
+    // Do not shorten the accessibility hold or re-enable repeats for users
+    // who have explicitly enabled Windows Filter Keys.
+    FILTERKEYS filter_keys{sizeof(FILTERKEYS)};
+    if (!SystemParametersInfoW(SPI_GETFILTERKEYS, sizeof(filter_keys), &filter_keys, 0) ||
+        (filter_keys.dwFlags & FKF_FILTERKEYSON)) return;
+    if (!SetTimer(message_window_, kPinyinCursorHoldTimer, kPinyinCursorHoldPollMs, nullptr)) return;
+    pinyin_cursor_hold_focus_ = focus;
+    pinyin_cursor_hold_foreground_ = foreground;
+    pinyin_cursor_hold_.start(direction, now);
+}
+
+void TextService::poll_pinyin_cursor_hold() {
+    const auto key = pinyin_cursor_hold_key();
+    if (!key) return; // already killed; a retired WM_TIMER may still be queued
+    const auto direction = pinyin_cursor_hold_.direction();
+    const auto& shortcuts = direction < 0 ? shortcut_config_.cursor_left_shortcuts : shortcut_config_.cursor_right_shortcuts;
+    const auto enabled = direction < 0 ? shortcut_config_.cursor_left_shortcut_enabled : shortcut_config_.cursor_right_shortcut_enabled;
+    const auto plain_binding = direction < 0 ? "Left" : "Right";
+    if (!pinyin_cursor_hold_available() || GetFocus() != pinyin_cursor_hold_focus_ ||
+        GetForegroundWindow() != pinyin_cursor_hold_foreground_ || !enabled ||
+        std::ranges::find(shortcuts, plain_binding) == shortcuts.end() ||
+        !asynchronous_key_down(static_cast<int>(key)) || asynchronous_key_down(VK_SHIFT) ||
+        asynchronous_key_down(VK_CONTROL) || asynchronous_key_down(VK_MENU) ||
+        asynchronous_key_down(VK_LWIN) || asynchronous_key_down(VK_RWIN)) {
+        cancel_pinyin_cursor_hold();
+        return;
+    }
+    if (!pinyin_cursor_hold_.take_step(GetTickCount64())) return;
+    move_pinyin_cursor(direction);
+    const auto cursor = composition_cursor();
+    if (direction < 0 ? cursor == 0 : cursor >= staged_candidates_.size() + input_buffer_.size()) cancel_pinyin_cursor_hold();
+}
+
 void TextService::move_candidate_page_from_shortcut(const int direction) {
     if (candidates_expanded_)
         move_expanded_page(direction);
@@ -5933,6 +6028,7 @@ std::optional<TextService::HitTarget> TextService::hit_test(const POINT point) c
 }
 
 void TextService::invoke_hit_target(const HitTarget& target) {
+    cancel_pinyin_cursor_hold();
     if (agent_trust_pending_) {
         if (target.kind == HitKind::candidate && target.candidate_index < 2)
             choose_agent_window_trust(target.candidate_index == 0);
