@@ -870,7 +870,7 @@ std::vector<ParsePath> dictionary_initial_paths(const ParseResult& parsed,
     return result;
 }
 
-// Recover [abbreviated verb] + [typed grammatical complement] + [typed
+// Recover [abbreviated verb] + [typed complement or determiner] + [typed
 // object] only when the active dictionary independently attests V, O and VO.
 // Probing VO directly avoids both the Cartesian parser's initial cap and
 // preferring a more frequent but unrelated verb from the same initials.
@@ -899,6 +899,12 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
             [&](const auto& value) { return value.text == text; });
         return entry == entries.end() ? 0U : entry->frequency;
     };
+    struct Modifier {
+        std::string_view text;
+        std::vector<Syllable> syllables;
+        std::size_t tail_begin{};
+        std::uint32_t frequency{};
+    };
 
     std::optional<Candidate> best;
     std::int64_t best_evidence = std::numeric_limits<std::int64_t>::min();
@@ -912,25 +918,82 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
         prefix.syllables.push_back({std::string(input.substr(begin, 1)), begin, offset, false});
         probe += input[begin];
         if (offset < input.size() && input[offset] == '\'') ++offset;
-        if (head < 2) continue;
+        if (head < 2 || input.size() - offset < 6) continue;
+        if (std::any_of(parsed.paths.begin(), parsed.paths.end(), [](const auto& path) {
+                return path.match_kind == InputMatchKind::exact && std::all_of(path.syllables.begin(),
+                    path.syllables.end(), [](const auto& syllable) { return syllable.complete; });
+            })) return {};
+        if (cancelled && cancelled()) return {};
+        std::vector<Modifier> modifiers;
         for (const auto& complement : complements) {
             auto tail_begin = offset;
             if (!consume(tail_begin, complement.first)) continue;
             const auto second_begin = tail_begin;
             if (!complement.second.empty() && !consume(tail_begin, complement.second)) continue;
             if (input.size() - tail_begin < 4) continue;
-            if (cancelled && cancelled()) return {};
-            if (std::any_of(parsed.paths.begin(), parsed.paths.end(), [](const auto& path) {
-                    return path.match_kind == InputMatchKind::exact &&
-                        std::all_of(path.syllables.begin(), path.syllables.end(), [](const auto& syllable) { return syllable.complete; });
-                })) return {};
             const std::array marker_reading{complement.first, complement.second};
             const auto marker_length = complement.second.empty() ? 1U : 2U;
             const auto marker_frequency = frequency(std::span(marker_reading).first(marker_length), complement.text);
             if (marker_frequency == 0) continue;
-            std::string outer = probe;
-            for (const auto byte : input.substr(tail_begin)) if (byte != '\'') outer += byte;
-            for (const auto& match : lexicon.lookup_mixed_abbreviation_texts(outer, 32)) {
+            Modifier modifier{complement.text,
+                {{std::string(complement.first), offset, offset + complement.first.size(), true}}, tail_begin, marker_frequency};
+            if (marker_length == 2) modifier.syllables.push_back({std::string(complement.second), second_begin,
+                second_begin + complement.second.size(), true});
+            modifiers.push_back(std::move(modifier));
+        }
+        if (input.size() - offset >= 8) {
+            // Read only fully typed suffixes, independently of the bounded
+            // initial-expansion beam. The existing POS data also recognizes
+            // compound numeral/classifier chunks such as 两张 and 这份.
+            const auto typed = FullPinyinSchema{}.parse_spelling(input.substr(offset), 4, cancelled);
+            std::vector<std::array<std::string_view, 3>> checked;
+            for (const auto& path : typed.paths) {
+                if (cancelled && cancelled()) return {};
+                if (path.match_kind != InputMatchKind::exact) continue;
+                for (std::size_t length = 2; length <= 3 && length + 2 <= path.syllables.size(); ++length) {
+                    const auto syllables = std::span(path.syllables).first(length);
+                    if (std::any_of(syllables.begin(), syllables.end(), [](const auto& syllable) { return !syllable.complete; })) break;
+                    std::array<std::string_view, 3> reading{};
+                    for (std::size_t i = 0; i < length; ++i) reading[i] = syllables[i].text;
+                    if (std::find(checked.begin(), checked.end(), reading) != checked.end()) continue;
+                    checked.push_back(reading);
+                    const auto tail_begin = offset + path.syllables[length].begin;
+                    if (input.size() - tail_begin < 4) continue;
+                    std::optional<LexiconTextEntry> strongest;
+                    for (const auto& entry : cache.lookup(std::span(reading).first(length))) {
+                        if (entry.text.size() != 3 * length || utf8_character_count(entry.text) != length) continue;
+                        // Allow a packed demonstrative/quantity/classifier
+                        // such as 那几个 only if each atom is a quantity.
+                        const bool stacked = length == 3 && has(atomic_role(entry.text.substr(0, 3)), Role::quantity) &&
+                            has(atomic_role(entry.text.substr(3, 3)), Role::quantity) &&
+                            has(atomic_role(entry.text.substr(6, 3)), Role::quantity);
+                        // 一些/不少 have an adjectival POS annotation but
+                        // function as prenominal quantifiers here.
+                        if (!stacked && !has(syntax_collocations::classify(entry.text), Role::quantity) &&
+                            entry.text != "一些" && entry.text != "不少") continue;
+                        if (!strongest || entry.frequency > strongest->frequency) strongest = entry;
+                    }
+                    if (!strongest || strongest->frequency == 0) continue;
+                    Modifier modifier{strongest->text, {}, tail_begin, strongest->frequency};
+                    for (const auto& syllable : syllables) modifier.syllables.push_back(
+                        {syllable.text, offset + syllable.begin, offset + syllable.end, true});
+                    modifiers.push_back(std::move(modifier));
+                }
+            }
+        }
+        // A split can have multiple surface homophones, but each is backed
+        // by the same outer V–O lookup. All search limits stay local.
+        std::unordered_map<std::size_t, std::vector<AbbreviatedLexiconTextMatch>> outer_matches;
+        for (const auto& modifier : modifiers) {
+            const auto tail_begin = modifier.tail_begin;
+            const auto marker_length = modifier.syllables.size();
+            auto found = outer_matches.find(tail_begin);
+            if (found == outer_matches.end()) {
+                std::string outer = probe;
+                for (const auto byte : input.substr(tail_begin)) if (byte != '\'') outer += byte;
+                found = outer_matches.emplace(tail_begin, lexicon.lookup_mixed_abbreviation_texts(outer, 32)).first;
+            }
+            for (const auto& match : found->second) {
                 if (cancelled && cancelled()) return {};
                 const auto count = match.syllables.size();
                 if (count < head + 2 || count > head + 4 || match.source_segments.size() != count ||
@@ -965,17 +1028,15 @@ std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
                     path.syllables[i].complete = true;
                     path.completion_characters += static_cast<std::uint32_t>(match.syllables[i].size() - 1);
                 }
-                path.syllables.push_back({std::string(complement.first), offset, offset + complement.first.size(), true});
-                if (marker_length == 2) path.syllables.push_back({std::string(complement.second), second_begin,
-                    second_begin + complement.second.size(), true});
+                path.syllables.insert(path.syllables.end(), modifier.syllables.begin(), modifier.syllables.end());
                 path.syllables.insert(path.syllables.end(), object.begin(), object.end());
                 std::vector<std::string> syllables;
                 for (const auto& syllable : path.syllables) syllables.push_back(syllable.text);
                 constexpr std::int64_t kAttestedBoundaryBonus = 4'500;
                 const auto score = candidate_unigram_score(verb_frequency) + candidate_unigram_score(noun_frequency) +
-                    candidate_unigram_score(marker_frequency) - 2 * kAdditionalSegmentPenalty -
+                    candidate_unigram_score(modifier.frequency) - 2 * kAdditionalSegmentPenalty -
                     candidate_input_match_penalty(path) + source_initial_bonus(parsed, path) + kAttestedBoundaryBonus;
-                Candidate candidate{std::string(verb) + std::string(complement.text) + std::string(noun),
+                Candidate candidate{std::string(verb) + std::string(modifier.text) + std::string(noun),
                     std::move(syllables), score, path.match_kind, source_segments(parsed, path), input.size(), 3};
                 candidate.segment_lengths = {head, marker_length, count - head};
                 const auto evidence = score + candidate_unigram_score(match.frequency) / 2;

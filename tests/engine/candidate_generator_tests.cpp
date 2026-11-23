@@ -1447,7 +1447,9 @@ int main() {
         {{"bao","cun","wen","jian"},"保存文件",1200}, {{"wen","jian"},"文件",500000},
         {{"yi","xia"},"一下",500000}, {{"le"},"了",7000000}, {{"yi"},"一",3000000},
         {{"xia"},"下",2000000}, {{"zha"},"砸",500000}, {{"jia","ge"},"价格",300000},
-        {{"zhi","fu","jia","ge"},"支付价格",500}});
+        {{"zhi","fu","jia","ge"},"支付价格",500}, {{"zhe","xie"},"这些",500000},
+        {{"na","xie"},"那些",500000}, {{"yi","fen"},"一份",500000}, {{"liang","zhang"},"两张",120000},
+        {{"na","ji","ge"},"那几个",120000}});
     const owo::engine::CandidateGenerator object_bridge_generator(object_bridge_lexicon);
     for (const bool correction : {false, true})
         for (const auto partition : {0U, 7U})
@@ -1455,6 +1457,11 @@ int main() {
                 std::tuple{"zfyixiazhangdan", "支付一下账单", std::vector<std::string>{"z","f","yi","xia","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
                 std::tuple{"z'f'yi'xia'zhang'dan", "支付一下账单", std::vector<std::string>{"z","f","yi","xia","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
                 std::tuple{"zfyixiafeiyong", "支付一下费用", std::vector<std::string>{"z","f","yi","xia","fei","yong"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"zfzhexiezhangdan", "支付这些账单", std::vector<std::string>{"z","f","zhe","xie","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"z'f'na'xie'fei'yong", "支付那些费用", std::vector<std::string>{"z","f","na","xie","fei","yong"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"zfliangzhangzhangdan", "支付两张账单", std::vector<std::string>{"z","f","liang","zhang","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"bcyifenwenjian", "保存一份文件", std::vector<std::string>{"b","c","yi","fen","wen","jian"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"bcnajigewenjian", "保存那几个文件", std::vector<std::string>{"b","c","na","ji","ge","wen","jian"}, std::vector<std::size_t>{2,3,2}},
                 std::tuple{"bclewenjian", "保存了文件", std::vector<std::string>{"b","c","le","wen","jian"}, std::vector<std::size_t>{2,1,2}}}) {
                 const auto values = object_bridge_generator.generate(schema.parse(input, 8, correction),
                     18, false, {}, nullptr, {}, false, partition, false, 0, 7);
@@ -1471,11 +1478,15 @@ int main() {
                     return fail("dictionary-backed object bridge did not survive the mixed-initial search budget");
                 }
             }
-    const auto no_bridge = object_bridge_generator.generate(schema.parse("zfyixiaji'age", 8, true),
-        18, false, {}, nullptr, {}, false, 7, false, 0, 7);
-    if (std::any_of(no_bridge.begin(), no_bridge.end(), [](const auto& row) {
-            return row.text == "支付一下价格" && row.source_segments == std::vector<std::string>{"z","f","yi","xia","jia","ge"};
-        })) return fail("object bridge crossed an explicit object syllable boundary");
+    for (const auto& [input, output, reading] : {
+        std::tuple{"zfyixiaji'age", "支付一下价格", std::vector<std::string>{"z","f","yi","xia","jia","ge"}},
+        std::tuple{"zfzhexi'ezhangdan", "支付这些账单", std::vector<std::string>{"z","f","zhe","xie","zhang","dan"}}}) {
+        const auto no_bridge = object_bridge_generator.generate(schema.parse(input, 8, true),
+            18, false, {}, nullptr, {}, false, 7, false, 0, 7);
+        if (std::any_of(no_bridge.begin(), no_bridge.end(), [&](const auto& row) {
+                return row.text == output && row.source_segments == reading;
+            })) return fail("object bridge crossed an explicit syllable boundary");
+    }
     const owo::engine::MemoryLexicon bound_head_lexicon({
         {{"yi"},"一",9000000}, {{"yi"},"以",120000}, {{"wei"},"为",9000000},
         {{"wei"},"未",120000}, {{"de"},"的",9000000},
