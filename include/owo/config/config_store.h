@@ -8,7 +8,7 @@
 
 namespace owo::config {
 
-inline constexpr std::uint32_t kConfigSchemaVersion = 26;
+inline constexpr std::uint32_t kConfigSchemaVersion = 27;
 
 // Append-only bit order: each physical ASCII punctuation has its own preference.
 inline constexpr std::string_view kChinesePunctuationSources = ",.<>?;:[]{}\\|-_+=`~'\"()!$^";
@@ -31,7 +31,8 @@ struct AppConfig {
     bool candidate_selection_numpad{false};
     bool syntax_collocation_enabled{false};
     // Preserve the original behavior for users who already enabled and run
-    // the local Stanza ranking backend. This does not start or enable it.
+    // the local Stanza ranking backend. Neither setting starts the backend.
+    bool stanza_enabled{true};
     bool stanza_boundary_comparison_enabled{true};
     std::uint32_t candidate_wrap_length{12};
     std::string pinyin_preview_location{"candidate"};

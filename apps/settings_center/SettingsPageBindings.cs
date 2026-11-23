@@ -80,6 +80,7 @@ public sealed partial class MainPage
         Number(nameof(SettingsSnapshot.UserCompletionMaxSyllables), UserCompletionRange, 0, 8, "最多补全后续音节");
         Toggle(nameof(SettingsSnapshot.ModelRankingEnabled), ModelRanking);
         Toggle(nameof(SettingsSnapshot.SyntaxCollocationEnabled), SyntaxCollocation);
+        Toggle(nameof(SettingsSnapshot.StanzaEnabled), StanzaEnabled);
         Toggle(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled), StanzaBoundaryComparison);
         Number(nameof(SettingsSnapshot.ModelTimeoutMs), ModelTimeout, 5, 500, "外部模型预算");
         Card(nameof(SettingsSnapshot.UserLearningEnabled), UserLearningCard, "用户词频学习", "学习 词频");
@@ -88,8 +89,10 @@ public sealed partial class MainPage
         Card(nameof(SettingsSnapshot.UserCompletionMaxSyllables), UserCompletionRangeCard, "最多补全后续音节", "用户词 补全 范围 长短", () => UserCompletion.IsOn, "请先开启用户词拼音补全。");
         Card(nameof(SettingsSnapshot.ModelRankingEnabled), ModelRankingCard, "智能排序", "模型 上下文 本地");
         Card(nameof(SettingsSnapshot.SyntaxCollocationEnabled), SyntaxCollocationCard, "句法搭配（实验）", "句法分析 依存 词语搭配 候选 本地");
+        Card(nameof(SettingsSnapshot.StanzaEnabled), StanzaEnabledCard, "启用 Stanza（测试）", "Stanza 句法分析 整句 实验 本地");
         Card(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled), StanzaBoundaryComparisonCard,
-            "比较不同拼音分割生成的整句", "Stanza 分词 分割 句法分析 整句 跨分词");
+            "比较不同拼音分割生成的整句", "Stanza 分词 分割 句法分析 整句 跨分词",
+            () => StanzaEnabled.IsOn, "请先启用 Stanza（测试）；原设置已保留。");
         Card(nameof(SettingsSnapshot.ModelTimeoutMs), ModelTimeoutCard, "外部模型预算", "模型 超时 毫秒", () => ModelRanking.IsOn, "请先开启智能排序。");
 
         void Shortcut(string enabledKey, string bindingsKey, ToggleSwitch enabled, string group,

@@ -23,17 +23,21 @@ class HiddenFirst final : public model::IModelBackend {
 public:
     std::atomic<bool> syntax_trial{};
     std::atomic<bool> received_blocked_boundary_hint{};
+    std::atomic<unsigned> stanza_calls{};
+    std::atomic<unsigned> other_calls{};
     std::string_view id() const noexcept override {
         return syntax_trial ? model::kStanzaBackendId : "owo.test.snapshot";
     }
     model::ModelResult rank(const model::ModelRequest& request, std::stop_token) override {
         auto candidates = request.candidates;
         if (syntax_trial) {
+            ++stanza_calls;
             if (request.stanza_same_boundary_pairs.size() == candidates.size() && candidates.size() >= 2 &&
                 request.stanza_same_boundary_pairs[1] == '0') received_blocked_boundary_hint = true;
             if (candidates.size() >= 2) std::swap(candidates[0], candidates[1]);
             return {request.request_id, model::ModelStatus::success, std::move(candidates), {}};
         }
+        ++other_calls;
         const auto target = request.input == "mingtianshangwushidianqian" ? "明天上午十点前" :
             request.input == "rgs" ? "如果是" :
             request.input == "xianjiedao" ? "衔接到" :
@@ -401,6 +405,53 @@ int main() {
     if (!enabled_base.model_pending || enabled_base.candidates.size() < 2 || enabled_final.candidates.size() < 2 ||
         enabled_base.candidates[1] != enabled_final.candidates[0] || enabled_base.syllables == enabled_final.syllables) {
         std::cerr << "Re-enabled Stanza comparison did not update the leader and spelling\n";
+        ok = false;
+    }
+    boundary_request.context = "stanza-master-on-before-toggle";
+    const auto queued_before_off = send(boundary_request);
+    auto master_generation = monitor.generation();
+    settings.stanza_enabled = false;
+    ok &= writer.save(settings).success && monitor.wait_for_generation(master_generation, 2s);
+    const auto dropped_after_off = settle(queued_before_off);
+    if (!queued_before_off.model_pending || !same(queued_before_off, dropped_after_off) ||
+        queued_before_off.syllables != dropped_after_off.syllables) {
+        std::cerr << "A delayed Stanza response changed candidates after the master switch was disabled\n";
+        ok = false;
+    }
+    const auto calls_before_off = backend.stanza_calls.load();
+    boundary_request.context = "stanza-master-disabled-fresh";
+    const auto bypass_base = send(boundary_request);
+    const auto bypass_final = settle(bypass_base);
+    if (bypass_base.candidates.empty() || !same(bypass_base, bypass_final) ||
+        bypass_base.syllables != bypass_final.syllables || backend.stanza_calls.load() != calls_before_off) {
+        std::cerr << "Disabled Stanza still reached the parser or changed the base snapshot\n";
+        ok = false;
+    }
+    backend.syntax_trial = false;
+    const auto other_calls_before = backend.other_calls.load();
+    expect("jieguo", "shenshou", "伸手", "接过");
+    if (backend.other_calls.load() <= other_calls_before) {
+        std::cerr << "Disabling Stanza also disabled a non-Stanza ranking backend\n";
+        ok = false;
+    }
+    backend.syntax_trial = true;
+    boundary_request.context = "stanza-master-disabled-before-reenable";
+    const auto queued_while_off = send(boundary_request);
+    master_generation = monitor.generation();
+    settings.stanza_enabled = true;
+    ok &= writer.save(settings).success && monitor.wait_for_generation(master_generation, 2s);
+    const auto dropped_after_on = settle(queued_while_off);
+    if (!same(queued_while_off, dropped_after_on) || queued_while_off.syllables != dropped_after_on.syllables ||
+        backend.stanza_calls.load() != calls_before_off) {
+        std::cerr << "A request queued while Stanza was off did not remain bypassed\n";
+        ok = false;
+    }
+    boundary_request.context = "stanza-master-reenabled";
+    const auto resumed_base = send(boundary_request);
+    const auto resumed_final = settle(resumed_base);
+    if (!resumed_base.model_pending || resumed_base.candidates.size() < 2 || resumed_final.candidates.size() < 2 ||
+        resumed_base.candidates[1] != resumed_final.candidates[0] || backend.stanza_calls.load() <= calls_before_off) {
+        std::cerr << "Re-enabling Stanza did not resume the parser and cross-boundary checks\n";
         ok = false;
     }
     protocol::Message stop; stop.type = protocol::MessageType::shutdown_request; static_cast<void>(send(stop));

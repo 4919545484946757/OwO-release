@@ -14,6 +14,7 @@ inline constexpr std::uint32_t kModelProtocolVersion = 2;
 // Rank requests previously left the diagnostic field empty. A legacy host
 // ignores the hint; Core still independently validates the returned order.
 inline constexpr std::string_view kStanzaSameBoundaryMaskPrefix = "stanza-same-boundary:";
+inline constexpr std::string_view kStanzaDisabledHint = "stanza-disabled";
 
 enum class ModelMessageType : std::uint8_t {
     rank_request = 1,

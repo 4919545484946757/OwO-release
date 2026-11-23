@@ -43,6 +43,8 @@ internal static class SettingsModuleDefinitions
             F(nameof(SettingsSnapshot.ModelTimeoutMs), s => s.ModelTimeoutMs, (s, v) => s with { ModelTimeoutMs = v }, SettingsCapability.ModelRanking)]),
         new("syntax", "syntax", [
             F(nameof(SettingsSnapshot.SyntaxCollocationEnabled), s => s.SyntaxCollocationEnabled, (s, v) => s with { SyntaxCollocationEnabled = v }, SettingsCapability.SyntaxCollocation),
+            F(nameof(SettingsSnapshot.StanzaEnabled), s => s.StanzaEnabled,
+                (s, v) => s with { StanzaEnabled = v }, SettingsCapability.SyntaxCollocation),
             F(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled), s => s.StanzaBoundaryComparisonEnabled,
                 (s, v) => s with { StanzaBoundaryComparisonEnabled = v }, SettingsCapability.SyntaxCollocation)]),
         new("shortcuts", "shortcuts", [

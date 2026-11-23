@@ -44,7 +44,7 @@ public sealed partial class MainPage
         syntaxBack.Click += (_, _) => ShowPage("intelligence");
         _syntaxSettingsLayout = SettingsStack(12, syntaxBack,
             SettingsSection("本地词语搭配", null, [SyntaxCollocationCard], "SyntaxCollocationLayout"),
-            SettingsSection("Stanza 整句比较", null, [StanzaBoundaryComparisonCard], "StanzaBoundaryLayout"));
+            SettingsSection("Stanza 整句比较", null, [StanzaEnabledCard, StanzaBoundaryComparisonCard], "StanzaBoundaryLayout"));
         NativeSettingsContent.Children.Add(InputSchemeCard);
         NativeSettingsContent.Children.Add(_candidateSettingsLayout);
         NativeSettingsContent.Children.Add(_learningSettingsLayout);

@@ -1437,6 +1437,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
         bool partitioned{};
         bool sentence_recall{};
         bool abbreviation_recall{};
+        bool stanza_enabled{};
         bool syntax_boundaries_enabled{};
         std::vector<std::string> contextual_preferences;
         std::vector<std::string> learned_preferences;
@@ -1557,8 +1558,9 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
             const auto runtime_config = config_monitor != nullptr
                                             ? config_monitor->snapshot()
                                             : std::shared_ptr<const config::AppConfig>{};
-            const bool stanza_cross_boundary_enabled = runtime_config == nullptr ||
-                runtime_config->stanza_boundary_comparison_enabled;
+            const bool stanza_enabled = runtime_config == nullptr || runtime_config->stanza_enabled;
+            const bool stanza_cross_boundary_enabled = stanza_enabled &&
+                (runtime_config == nullptr || runtime_config->stanza_boundary_comparison_enabled);
             const bool adaptive_ranking_enabled = runtime_config != nullptr &&
                 runtime_config->model_ranking_enabled;
             const bool full_pinyin_scheme = decoded.message.input_scheme.empty()
@@ -1933,9 +1935,14 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                     auto pending = std::move(found->second);
                     model_requests.erase(found);
                     auto update = pending.future.get();
+                    const bool visible_only = update.model_id == model::kStanzaBackendId;
+                    // A queued Stanza reply must not mutate the visible page
+                    // after a hot toggle, nor become eligible after an off/on
+                    // cycle. This does not affect non-Stanza backends.
+                    const bool stanza_reply_allowed = stanza_enabled && pending.stanza_enabled &&
+                        (config_monitor == nullptr || pending.cache_key.config_generation == config_monitor->generation());
                     if (update.type == model::ModelMessageType::rank_response &&
                         update.status == model::ModelStatus::success) {
-                        const bool visible_only = update.model_id == model::kStanzaBackendId;
                         if (visible_only) {
                             const auto copy_visible = [&pending](auto& output, const auto& input) {
                                 output.assign(input.begin(), input.begin() + static_cast<std::ptrdiff_t>(
@@ -1944,38 +1951,38 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                             copy_visible(response.candidates, pending.candidates);
                             copy_visible(response.candidate_consumed, pending.candidate_consumed);
                             copy_visible(response.candidate_groups, pending.candidate_groups);
-                            const auto cached = candidate_cache.peek_existing(pending.cache_key);
-                            std::vector<SyntaxBoundaryPair> boundaries;
-                            if (!stanza_cross_boundary_enabled)
-                                boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
-                            if (cached && cached->candidates.size() >= pending.visible_count) {
-                                const auto& rows = cached->candidates;
-                                boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
-                                for (std::size_t i = 1; i < pending.visible_count; ++i) {
-                                    const auto& left = rows[i - 1];
-                                    const auto& right = rows[i];
-                                    if (left.text != response.candidates[i - 1] || right.text != response.candidates[i])
-                                        continue;
-                                    if (left.source_segments == right.source_segments ||
-                                        (stanza_cross_boundary_enabled &&
-                                         (left.match_kind != engine::InputMatchKind::exact ||
-                                          right.match_kind != engine::InputMatchKind::exact))) {
-                                        boundaries[i] = SyntaxBoundaryPair::unchanged;
-                                    } else if (pending.syntax_boundaries_enabled &&
-                                            stanza_cross_boundary_enabled &&
-                                            syntax_can_compare_boundaries(left,
-                                            right, cached->parsed.normalized_input)) {
-                                        boundaries[i] = SyntaxBoundaryPair::allowed;
+                            if (stanza_reply_allowed) {
+                                const auto cached = candidate_cache.peek_existing(pending.cache_key);
+                                std::vector<SyntaxBoundaryPair> boundaries;
+                                if (!stanza_cross_boundary_enabled)
+                                    boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
+                                if (cached && cached->candidates.size() >= pending.visible_count) {
+                                    const auto& rows = cached->candidates;
+                                    boundaries.resize(pending.visible_count, SyntaxBoundaryPair::blocked);
+                                    for (std::size_t i = 1; i < pending.visible_count; ++i) {
+                                        const auto& left = rows[i - 1];
+                                        const auto& right = rows[i];
+                                        if (left.text != response.candidates[i - 1] || right.text != response.candidates[i])
+                                            continue;
+                                        if (left.source_segments == right.source_segments ||
+                                            (stanza_cross_boundary_enabled &&
+                                             (left.match_kind != engine::InputMatchKind::exact ||
+                                              right.match_kind != engine::InputMatchKind::exact))) {
+                                            boundaries[i] = SyntaxBoundaryPair::unchanged;
+                                        } else if (pending.syntax_boundaries_enabled && stanza_cross_boundary_enabled &&
+                                                   syntax_can_compare_boundaries(left, right, cached->parsed.normalized_input)) {
+                                            boundaries[i] = SyntaxBoundaryPair::allowed;
+                                        }
                                     }
                                 }
+                                const auto swapped = apply_visible_sentence_swap(update.candidates, response.candidates,
+                                    response.candidate_consumed, response.candidate_groups,
+                                    pending.generated_sentences, pending.candidate_confidence,
+                                    pending.full_input_bytes, pending.contextual_preferences, pending.learned_preferences,
+                                    boundaries);
+                                if (cached && swapped == 0 && boundaries.size() > 1 && boundaries[1] == SyntaxBoundaryPair::allowed)
+                                    response.syllables = cached->candidates[1].source_segments;
                             }
-                            const auto swapped = apply_visible_sentence_swap(update.candidates, response.candidates,
-                                response.candidate_consumed, response.candidate_groups,
-                                pending.generated_sentences, pending.candidate_confidence,
-                                pending.full_input_bytes, pending.contextual_preferences, pending.learned_preferences,
-                                boundaries);
-                            if (cached && swapped == 0 && boundaries.size() > 1 && boundaries[1] == SyntaxBoundaryPair::allowed)
-                                response.syllables = cached->candidates[1].source_segments;
                         } else {
                         apply_contextual_candidate_order(
                             update.candidates, pending.full_input_bytes,
@@ -2072,7 +2079,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                                 response.candidate_groups.resize(pending.visible_count);
                         }
                         }
-                        if (candidate_cache.publish_model_prefix(pending.cache_key,
+                        if ((!visible_only || stanza_reply_allowed) && candidate_cache.publish_model_prefix(pending.cache_key,
                             response.candidates, response.candidate_consumed, response.candidate_groups, pending.visible_count,
                             pending.full_input_bytes, !visible_only && pending.abbreviation_recall,
                             !visible_only && pending.sentence_recall, !visible_only && pending.partitioned)) {
@@ -2934,7 +2941,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                         for (std::size_t index = begin; index < end; ++index)
                             append_candidate(index);
                     }
-                    if (!stanza_cross_boundary_enabled && model_metadata_prepared && !response.candidates.empty()) {
+                    if (stanza_enabled && !stanza_cross_boundary_enabled && model_metadata_prepared && !response.candidates.empty()) {
                         stanza_same_boundary_pairs.resize(std::min(end,
                             static_cast<std::size_t>(protocol::kMaximumCandidateCount)), '0');
                         for (auto i = begin + 1; i < stanza_same_boundary_pairs.size(); ++i) {
@@ -3108,7 +3115,9 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                             if (stanza_same_boundary_pairs.size() > visible_keep)
                                 stanza_same_boundary_pairs.resize(visible_keep);
                         }
-                        if (!stanza_cross_boundary_enabled) {
+                        if (!stanza_enabled) {
+                            model_request.diagnostic = model::kStanzaDisabledHint;
+                        } else if (!stanza_cross_boundary_enabled) {
                             stanza_same_boundary_pairs.resize(model_request.candidates.size(), '0');
                             model_request.diagnostic = model::kStanzaSameBoundaryMaskPrefix;
                             model_request.diagnostic += stanza_same_boundary_pairs;
@@ -3182,6 +3191,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                         pending_model.partitioned = candidate_partition_enabled && candidate_page_size >= 4;
                         pending_model.sentence_recall = sentence_recall;
                         pending_model.abbreviation_recall = abbreviation_recall;
+                        pending_model.stanza_enabled = stanza_enabled;
                         pending_model.syntax_boundaries_enabled = full_pinyin_scheme && !symbol_state &&
                             stanza_cross_boundary_enabled &&
                             decoded.message.manual_breaks.empty() && decoded.message.text.find('\'') == std::string::npos;
@@ -3473,6 +3483,12 @@ int run_model_server(const wchar_t* pipe_name, model::IModelBackend& backend) {
                     response.type = model::ModelMessageType::error_response;
                     response.status = model::ModelStatus::backend_error;
                     response.diagnostic = "model backend is unavailable";
+                } else if (backend.id() == model::kStanzaBackendId && decoded.message.diagnostic == model::kStanzaDisabledHint) {
+                    // The loaded worker remains warm for quick A/B toggles,
+                    // but disabled IME requests never reach its parser.
+                    response.type = model::ModelMessageType::rank_response;
+                    response.status = model::ModelStatus::success;
+                    response.model_id = backend.id();
                 } else {
                     const auto rank_started = std::chrono::steady_clock::now();
                     model::ModelRequest request;
