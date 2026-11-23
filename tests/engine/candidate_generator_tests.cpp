@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <iostream>
 #include <string_view>
+#include <tuple>
 
 namespace {
 
@@ -1438,6 +1439,43 @@ int main() {
         return item.text == "怎么选" && item.consumed_input_bytes == 6 &&
             item.source_segments == std::vector<std::string>{"z", "m", "xuan"};
     })) return fail("dictionary-backed leading initials did not preserve a non-particle exact tail");
+    const owo::engine::MemoryLexicon object_bridge_lexicon({
+        {{"zhi","fu"},"支付",500000}, {{"zhi","fa"},"执法",1400000},
+        {{"zhi","fu","zhang","dan"},"支付账单",100}, {{"zhang","dan"},"账单",27000},
+        {{"zhi","fu","fei","yong"},"支付费用",14000}, {{"fei","yong"},"费用",300000},
+        {{"bao","cun"},"保存",400000}, {{"bao","chi"},"保持",1000000},
+        {{"bao","cun","wen","jian"},"保存文件",1200}, {{"wen","jian"},"文件",500000},
+        {{"yi","xia"},"一下",500000}, {{"le"},"了",7000000}, {{"yi"},"一",3000000},
+        {{"xia"},"下",2000000}, {{"zha"},"砸",500000}, {{"jia","ge"},"价格",300000},
+        {{"zhi","fu","jia","ge"},"支付价格",500}});
+    const owo::engine::CandidateGenerator object_bridge_generator(object_bridge_lexicon);
+    for (const bool correction : {false, true})
+        for (const auto partition : {0U, 7U})
+            for (const auto& [input, expected, reading, lengths] : {
+                std::tuple{"zfyixiazhangdan", "支付一下账单", std::vector<std::string>{"z","f","yi","xia","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"z'f'yi'xia'zhang'dan", "支付一下账单", std::vector<std::string>{"z","f","yi","xia","zhang","dan"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"zfyixiafeiyong", "支付一下费用", std::vector<std::string>{"z","f","yi","xia","fei","yong"}, std::vector<std::size_t>{2,2,2}},
+                std::tuple{"bclewenjian", "保存了文件", std::vector<std::string>{"b","c","le","wen","jian"}, std::vector<std::size_t>{2,1,2}}}) {
+                const auto values = object_bridge_generator.generate(schema.parse(input, 8, correction),
+                    18, false, {}, nullptr, {}, false, partition, false, 0, 7);
+                const auto first_end = values.begin() + std::min<std::size_t>(values.size(), 7);
+                if (std::none_of(values.begin(), first_end, [&](const auto& row) {
+                        return row.text == expected && !row.model_only && !row.user_lexicon &&
+                            row.match_kind == owo::engine::InputMatchKind::abbreviated_completion &&
+                            row.consumed_input_bytes == std::string_view(input).size() &&
+                            row.source_segments == reading && row.segment_lengths == lengths;
+                    })) {
+                    std::cerr << input << ", correction=" << correction << ", partition=" << partition << ':';
+                    for (const auto& row : values) std::cerr << ' ' << row.text;
+                    std::cerr << '\n';
+                    return fail("dictionary-backed object bridge did not survive the mixed-initial search budget");
+                }
+            }
+    const auto no_bridge = object_bridge_generator.generate(schema.parse("zfyixiaji'age", 8, true),
+        18, false, {}, nullptr, {}, false, 7, false, 0, 7);
+    if (std::any_of(no_bridge.begin(), no_bridge.end(), [](const auto& row) {
+            return row.text == "支付一下价格" && row.source_segments == std::vector<std::string>{"z","f","yi","xia","jia","ge"};
+        })) return fail("object bridge crossed an explicit object syllable boundary");
     const owo::engine::MemoryLexicon bound_head_lexicon({
         {{"yi"},"一",9000000}, {{"yi"},"以",120000}, {{"wei"},"为",9000000},
         {{"wei"},"未",120000}, {{"de"},"的",9000000},

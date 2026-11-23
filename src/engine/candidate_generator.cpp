@@ -870,6 +870,125 @@ std::vector<ParsePath> dictionary_initial_paths(const ParseResult& parsed,
     return result;
 }
 
+// Recover [abbreviated verb] + [typed grammatical complement] + [typed
+// object] only when the active dictionary independently attests V, O and VO.
+// Probing VO directly avoids both the Cartesian parser's initial cap and
+// preferring a more frequent but unrelated verb from the same initials.
+std::optional<Candidate> abbreviated_object_bridge(const ParseResult& parsed,
+    const Lexicon& lexicon, RequestLexiconCache& cache, const std::function<bool()>& cancelled) {
+    using syntax_collocations::Role;
+    using syntax_collocations::has;
+    using syntax_collocations::atomic_role;
+    const std::string_view input = parsed.normalized_input;
+    constexpr std::string_view initials = "bcdfghjklmnpqrstvwxyz";
+    if (input.size() < 8 || input.size() > 40 || input.back() == '\'') return {};
+
+    struct Complement { std::string_view first, second, text; };
+    // Productive grammatical markers, not a table of input/output phrases.
+    constexpr std::array complements{Complement{"yi", "xia", "一下"},
+        Complement{"le", {}, "了"}, Complement{"guo", {}, "过"}, Complement{"zhe", {}, "着"}};
+    const auto consume = [input](std::size_t& offset, const std::string_view token) {
+        if (!input.substr(offset).starts_with(token)) return false;
+        offset += token.size();
+        if (offset < input.size() && input[offset] == '\'') ++offset;
+        return true;
+    };
+    const auto frequency = [&cache](std::span<const std::string_view> reading, std::string_view text) {
+        const auto& entries = cache.lookup(reading);
+        const auto entry = std::find_if(entries.begin(), entries.end(),
+            [&](const auto& value) { return value.text == text; });
+        return entry == entries.end() ? 0U : entry->frequency;
+    };
+
+    std::optional<Candidate> best;
+    std::int64_t best_evidence = std::numeric_limits<std::int64_t>::min();
+    ParsePath prefix;
+    prefix.match_kind = InputMatchKind::abbreviated_completion;
+    std::string probe;
+    std::size_t offset = 0;
+    for (std::size_t head = 1; head <= 3 && offset < input.size() &&
+            initials.find(input[offset]) != std::string_view::npos; ++head) {
+        const auto begin = offset++;
+        prefix.syllables.push_back({std::string(input.substr(begin, 1)), begin, offset, false});
+        probe += input[begin];
+        if (offset < input.size() && input[offset] == '\'') ++offset;
+        if (head < 2) continue;
+        for (const auto& complement : complements) {
+            auto tail_begin = offset;
+            if (!consume(tail_begin, complement.first)) continue;
+            const auto second_begin = tail_begin;
+            if (!complement.second.empty() && !consume(tail_begin, complement.second)) continue;
+            if (input.size() - tail_begin < 4) continue;
+            if (cancelled && cancelled()) return {};
+            if (std::any_of(parsed.paths.begin(), parsed.paths.end(), [](const auto& path) {
+                    return path.match_kind == InputMatchKind::exact &&
+                        std::all_of(path.syllables.begin(), path.syllables.end(), [](const auto& syllable) { return syllable.complete; });
+                })) return {};
+            const std::array marker_reading{complement.first, complement.second};
+            const auto marker_length = complement.second.empty() ? 1U : 2U;
+            const auto marker_frequency = frequency(std::span(marker_reading).first(marker_length), complement.text);
+            if (marker_frequency == 0) continue;
+            std::string outer = probe;
+            for (const auto byte : input.substr(tail_begin)) if (byte != '\'') outer += byte;
+            for (const auto& match : lexicon.lookup_mixed_abbreviation_texts(outer, 32)) {
+                if (cancelled && cancelled()) return {};
+                const auto count = match.syllables.size();
+                if (count < head + 2 || count > head + 4 || match.source_segments.size() != count ||
+                    match.text.size() != count * 3 || utf8_character_count(match.text) != count) continue;
+                if (!std::equal(match.source_segments.begin(), match.source_segments.begin() + head,
+                        prefix.syllables.begin(), [](const auto& src, const auto& syllable) { return src == syllable.text; })) continue;
+                // The dictionary supplies the exact object reading. Verify
+                // every typed byte and manual separator without re-parsing it.
+                auto cursor = tail_begin;
+                std::vector<Syllable> object;
+                for (auto i = head; i < count; ++i) {
+                    const auto syllable = match.syllables[i];
+                    const auto object_begin = cursor;
+                    if (syllable != match.source_segments[i] || !consume(cursor, syllable)) break;
+                    object.push_back({std::string(syllable), object_begin, object_begin + syllable.size(), true});
+                }
+                if (object.size() != count - head || cursor != input.size()) continue;
+                const auto verb = match.text.substr(0, head * 3);
+                const auto noun = match.text.substr(head * 3);
+                const auto verb_role = atomic_role(verb), noun_role = atomic_role(noun);
+                // The small POS corpus is incomplete. Allow an untagged
+                // predicate only with an identified noun and a dictionary VO.
+                if ((!has(verb_role, Role::verb) && !(verb_role == Role::none && has(noun_role, Role::nominal))) ||
+                    (noun_role != Role::none && !has(noun_role, Role::nominal))) continue;
+                const auto reading = std::span<const std::string_view>(match.syllables);
+                const auto verb_frequency = frequency(reading.first(head), verb);
+                const auto noun_frequency = frequency(reading.subspan(head), noun);
+                if (verb_frequency == 0 || noun_frequency == 0) continue;
+                auto path = prefix;
+                for (std::size_t i = 0; i < head; ++i) {
+                    path.syllables[i].text = match.syllables[i];
+                    path.syllables[i].complete = true;
+                    path.completion_characters += static_cast<std::uint32_t>(match.syllables[i].size() - 1);
+                }
+                path.syllables.push_back({std::string(complement.first), offset, offset + complement.first.size(), true});
+                if (marker_length == 2) path.syllables.push_back({std::string(complement.second), second_begin,
+                    second_begin + complement.second.size(), true});
+                path.syllables.insert(path.syllables.end(), object.begin(), object.end());
+                std::vector<std::string> syllables;
+                for (const auto& syllable : path.syllables) syllables.push_back(syllable.text);
+                constexpr std::int64_t kAttestedBoundaryBonus = 4'500;
+                const auto score = candidate_unigram_score(verb_frequency) + candidate_unigram_score(noun_frequency) +
+                    candidate_unigram_score(marker_frequency) - 2 * kAdditionalSegmentPenalty -
+                    candidate_input_match_penalty(path) + source_initial_bonus(parsed, path) + kAttestedBoundaryBonus;
+                Candidate candidate{std::string(verb) + std::string(complement.text) + std::string(noun),
+                    std::move(syllables), score, path.match_kind, source_segments(parsed, path), input.size(), 3};
+                candidate.segment_lengths = {head, marker_length, count - head};
+                const auto evidence = score + candidate_unigram_score(match.frequency) / 2;
+                if (!best || evidence > best_evidence || (evidence == best_evidence && score_less(candidate, *best))) {
+                    best = std::move(candidate);
+                    best_evidence = evidence;
+                }
+            }
+        }
+    }
+    return best;
+}
+
 // Grammar role vocabulary, independent of any specific input or prefix.
 // A prefix earns this alternative only if the active lexicon attests the
 // same word in a sentence-final particle frame. A carrier syllable alone
@@ -2424,6 +2543,10 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
     }
     const auto sort_started = std::chrono::steady_clock::now();
     const auto full_input_bytes = parsed.normalized_input.size();
+    std::optional<Candidate> object_bridge;
+    if (phonetic_assistance && !pure_initial_sequence)
+        object_bridge = abbreviated_object_bridge(parsed, lexicon_, lookup_cache, cancelled);
+    if (cancelled && cancelled()) return {};
     std::vector<Candidate> full;
     std::vector<Candidate> prefixes;
     for (auto& candidate : candidates) {
@@ -2431,6 +2554,13 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
             full.push_back(std::move(candidate));
         else
             prefixes.push_back(std::move(candidate));
+    }
+    if (object_bridge) {
+        apply_learned_preference(*object_bridge);
+        const auto existing = std::find_if(full.begin(), full.end(), [&](const auto& row) { return row.text == object_bridge->text; });
+        if (existing == full.end()) full.push_back(*object_bridge);
+        else if (!existing->user_preferred() && existing->match_kind != InputMatchKind::exact &&
+                 existing->score < object_bridge->score) *existing = *object_bridge;
     }
     if (phonetic_assistance)
         apply_shortest_segmentation_bonus(full, full_input_bytes);
@@ -2450,7 +2580,7 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
     std::unordered_set<std::string> dominant_endings;
     const auto preferred_source_segments = preferred_exact_path
         ? source_segments(parsed, *preferred_exact_path) : std::vector<std::string>{};
-    const auto apply_cross_boundary_coherence = [this, &lookup_cache, preserve_learned_alternative,
+    const auto apply_cross_boundary_coherence = [this, &lookup_cache, preserve_learned_alternative, &object_bridge,
                                                 &coherent_sentence_alternative, &dominant_endings,
                                                 &preferred_source_segments, exact_path_count](Candidate& candidate) {
         constexpr std::size_t kMaximumPhraseCharacters = 4;
@@ -2632,6 +2762,13 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
             candidate.coherence_score = std::min(full_coverage_score,
                 candidate.coherence_score + kMaximumBoundaryCoherenceBonus * 2);
         }
+        if (object_bridge && candidate.text == object_bridge->text && candidate.syllables == object_bridge->syllables &&
+            candidate.source_segments == object_bridge->source_segments) {
+            // A validated V–O dependency and its typed grammatical marker
+            // cover the same positions as a contiguous dictionary chain.
+            candidate.coherence_score = std::max(candidate.coherence_score,
+                kMaximumBoundaryCoherenceBonus * static_cast<std::int64_t>(character_count) / 2);
+        }
         candidate.score += candidate.coherence_score;
         // Only truly uncovered endings weaken the parser prior. A terminal
         // overlapping word (e.g. a verb + complement) is real evidence too.
@@ -2656,6 +2793,14 @@ std::vector<Candidate> CandidateGenerator::generate(const ParseResult& parsed,
         if (cancelled && cancelled()) return {};
         apply_cross_boundary_coherence(full[index]);
         coherence_scored[index] = true;
+    }
+    if (object_bridge) {
+        const auto row = std::find_if(full.begin() + static_cast<std::ptrdiff_t>(coherence_limit), full.end(),
+            [&](const auto& candidate) { return candidate.text == object_bridge->text; });
+        if (row != full.end()) {
+            apply_cross_boundary_coherence(*row);
+            coherence_scored[static_cast<std::size_t>(row - full.begin())] = true;
+        }
     }
     if (expose_long_alternatives) {
         std::vector<std::string> scored_segmentations;
