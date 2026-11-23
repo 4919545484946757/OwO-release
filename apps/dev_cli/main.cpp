@@ -518,6 +518,8 @@ void batch_input(Args& args, const fs::path& root) {
     if (!partition.empty()) settings.value.candidate_partition_enabled = partition == "on";
     if (!syntax.empty()) settings.value.syntax_collocation_enabled = syntax == "on";
     settings.value.model_ranking_enabled = options.model != "base";
+    // The explicit backend and trusted paths opt in only this isolated run.
+    settings.value.stanza_enabled = options.model == "stanza";
     settings.value.model_timeout_ms = model_timeout;
     require(options.mode == "parse" || options.max_pages * settings.value.candidate_page_size >= options.top_k,
             "max-pages * page-size must cover top-k");

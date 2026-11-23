@@ -18,15 +18,15 @@ try {
     var defaults = await client.LoadDefaultsAsync();
     Check(defaults.PinyinSymbolCompatibilityEnabled, "Symbol compatibility defaults to enabled");
     Check(defaults.PinyinPreviewLocation == "candidate", "Preview defaults to candidate bar");
-    Check(defaults.StanzaEnabled && defaults.StanzaBoundaryComparisonEnabled && !defaults.SyntaxCollocationEnabled,
-        "Preserve both Stanza defaults without enabling separate collocations");
-    await client.SaveAsync(defaults with { StanzaEnabled = false, StanzaBoundaryComparisonEnabled = false, SyntaxCollocationEnabled = true });
+    Check(!defaults.StanzaEnabled && defaults.StanzaBoundaryComparisonEnabled && !defaults.SyntaxCollocationEnabled,
+        "Stanza is opt-in; retain the independent defaults for boundary comparison and collocations");
+    await client.SaveAsync(defaults with { StanzaEnabled = true, StanzaBoundaryComparisonEnabled = false, SyntaxCollocationEnabled = true });
     var syntax = await client.LoadAsync();
-    Check(!syntax.StanzaEnabled && !syntax.StanzaBoundaryComparisonEnabled && syntax.SyntaxCollocationEnabled,
+    Check(syntax.StanzaEnabled && !syntax.StanzaBoundaryComparisonEnabled && syntax.SyntaxCollocationEnabled,
         "All three syntax switches round trip independently");
-    await client.SaveAsync(syntax with { StanzaEnabled = true });
-    Check(Json(await client.LoadAsync()) == Json(syntax with { StanzaEnabled = true }),
-        "Re-enabling Stanza preserves the cross-boundary and local-collocation preferences");
+    await client.SaveAsync(syntax with { StanzaEnabled = false });
+    Check(Json(await client.LoadAsync()) == Json(syntax with { StanzaEnabled = false }),
+        "Disabling Stanza preserves the cross-boundary and local-collocation preferences");
     await client.SaveAsync(defaults with { PinyinPreviewLocation = "input" });
     Check((await client.LoadAsync()).PinyinPreviewLocation == "input", "Input-position setting round trips");
     await client.SaveAsync(defaults);
@@ -118,7 +118,7 @@ try {
         ChinesePunctuationEnabled = !defaults.ChinesePunctuationEnabled, ChinesePunctuationMask = 3,
         UserLearningEnabled = !defaults.UserLearningEnabled, UserLearningSensitivity = 2,
         ModelRankingEnabled = !defaults.ModelRankingEnabled, ModelTimeoutMs = 19,
-        SyntaxCollocationEnabled = true, StanzaEnabled = false, StanzaBoundaryComparisonEnabled = false,
+        SyntaxCollocationEnabled = true, StanzaEnabled = true, StanzaBoundaryComparisonEnabled = false,
         UserCompletionEnabled = !defaults.UserCompletionEnabled, UserCompletionMaxSyllables = 7,
         CorrectionShortcuts = new[] { "Ctrl+F12" } };
     foreach (var scheme in new[] { full, exact, plugin, unknown, future }) {

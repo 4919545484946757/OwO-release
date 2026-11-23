@@ -135,6 +135,69 @@ try {
     var localModel = LocalModelStore.Catalog[0];
     Check(LocalModelStore.Catalog.Count == 1 && localModel.Id == LocalModelStore.PreferredId &&
         localModel.Weights.Bytes == 2497280256L, "Qwen3-4B is the sole download and size supports over 2 GiB");
+    var stanzaAssets = StanzaModelStore.Catalog;
+    Check(stanzaAssets.Count == 6 && StanzaModelStore.DownloadBytes == 440237625 &&
+        stanzaAssets.Count(x => x.Path.EndsWith(".pt", StringComparison.Ordinal)) == 5 &&
+        LocalModelStore.Find("stanza") is null, "Stanza is five weights and one manifest, never selectable for 0 or chat");
+    var smallStanza = stanzaAssets.Select(x => {
+        var payload = Encoding.UTF8.GetBytes(x.Path);
+        return x with { Asset = x.Asset with { Bytes = payload.Length, Sha256 = Convert.ToHexString(SHA256.HashData(payload)) } };
+    }).ToArray();
+    var stanzaTest = new StanzaModelStore(store.Root, smallStanza);
+    Check(stanzaTest.InstalledBytes() is null && !Directory.Exists(Path.GetDirectoryName(stanzaTest.Root)) && !stanzaTest.Remove(),
+        "merely viewing or removing an absent Stanza resource creates nothing");
+    var protectedSettings = File.ReadAllBytes(Path.Combine(store.Root, "profiles.json"));
+    using var stanzaProgress = new DownloadOperation("optional Stanza fixture", default);
+    var requests = 0;
+    Task<HttpResponseMessage> StanzaResponse(HttpRequestMessage request) {
+        ++requests;
+        var row = smallStanza.Single(x => x.Asset.Url == request.RequestUri!.AbsoluteUri);
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes(row.Path)) });
+    }
+    Check(await stanzaProgress.RunAsync(token => stanzaTest.InstallAsync(stanzaProgress, token, new FakeHandler(StanzaResponse))) &&
+        requests == 6 && stanzaProgress.Snapshot.State == DownloadState.Completed && stanzaProgress.Snapshot.Percent == 100 &&
+        stanzaTest.InstalledBytes() == smallStanza.Sum(x => x.Asset.Bytes) &&
+        File.ReadAllBytes(Path.Combine(store.Root, "profiles.json")).SequenceEqual(protectedSettings),
+        "an explicit weights download verifies all assets without changing models or activation preferences");
+    using var noDownload = new DownloadOperation("already downloaded", default);
+    Check(await stanzaTest.InstallAsync(noDownload, default, new FakeHandler(_ => throw new Exception("unexpected download"))),
+        "a verified Stanza install is idempotent");
+    var weight = Path.Combine(stanzaTest.Root, smallStanza[1].Path.Replace('/', Path.DirectorySeparatorChar));
+    File.SetLastWriteTimeUtc(weight, DateTime.UnixEpoch.AddDays(30));
+    Check(stanzaTest.InstalledBytes() is null, "modified resource metadata invalidates the installation receipt");
+    var unrelated = Path.Combine(stanzaTest.Root, "notes.txt");
+    File.WriteAllText(unrelated, "unrelated");
+    Reject(() => stanzaTest.Remove(), "managed model removal cannot delete a directory containing unrelated files");
+    Check(File.Exists(unrelated) && File.Exists(weight), "reject removal before deleting any file");
+    File.Delete(unrelated);
+    Check(stanzaTest.Remove() && !Directory.Exists(stanzaTest.Root), "remove only the managed model resources");
+    var corruptStanza = smallStanza.ToArray();
+    corruptStanza[^1] = corruptStanza[^1] with { Asset = corruptStanza[^1].Asset with { Sha256 = new string('0', 64) } };
+    using var stanzaCorrupt = new DownloadOperation("Stanza checksum mismatch", default);
+    await RejectAsync(() => stanzaCorrupt.RunAsync(token => new StanzaModelStore(store.Root, corruptStanza)
+        .InstallAsync(stanzaCorrupt, token, new FakeHandler(StanzaResponse))), "failed aggregate Stanza verification rejected");
+    Check(!Directory.Exists(stanzaTest.Root) && !Directory.EnumerateDirectories(Path.GetDirectoryName(stanzaTest.Root)!).Any(),
+        "Stanza checksum failure never publishes the staging directory");
+    using var stanzaRedirect = new DownloadOperation("unexpected manifest redirect", default);
+    var attemptedRedirect = false;
+    await RejectAsync(() => stanzaRedirect.RunAsync(token => stanzaTest.InstallAsync(stanzaRedirect, token,
+        new FakeHandler(request => {
+            attemptedRedirect = request.RequestUri!.Host == "huggingface.co";
+            var response = new HttpResponseMessage(HttpStatusCode.Redirect);
+            response.Headers.Location = new Uri("https://huggingface.co/stanfordnlp/stanza-zh-hans/other-manifest");
+            return Task.FromResult(response);
+        }))), "immutable resource registry has no redirect fallback");
+    Check(!attemptedRedirect && !Directory.Exists(stanzaTest.Root), "registry rejects redirects even to a permitted weights host");
+    using var stanzaCancelSource = new CancellationTokenSource();
+    using var stanzaCancel = new DownloadOperation("cancel partially downloaded Stanza", stanzaCancelSource.Token);
+    await RejectAsync(() => stanzaCancel.RunAsync(token => stanzaTest.InstallAsync(stanzaCancel, token,
+        new FakeHandler(request => {
+            // Cancel after the manifest file was staged, before the first weight.
+            if (request.RequestUri!.Host == "huggingface.co") stanzaCancelSource.Cancel();
+            return StanzaResponse(request);
+        }))), "cancelled Stanza bundle must not install");
+    Check(stanzaCancel.Snapshot.State == DownloadState.Cancelled && !Directory.Exists(stanzaTest.Root) &&
+        !Directory.EnumerateDirectories(Path.GetDirectoryName(stanzaTest.Root)!).Any(), "Stanza cancellation clears its own partial tree");
     var localOnly = zero with {
         Profiles = [], ActiveProfile = "", ZeroCandidateLocalModel = localModel.Id,
         ZeroCandidateConsentProfile = ModelManagerStore.LocalConsent(localModel.Id), ZeroCandidatePerformance = false

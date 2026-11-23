@@ -650,7 +650,7 @@ ConfigParseResult parse_config(const std::string_view utf8) {
 
 std::string serialize_config(const AppConfig& value) {
     if (!validate_config(value).ok) return {};
-    const auto version = !value.stanza_enabled ? 27U :
+    const auto version = value.stanza_enabled ? 27U :
         !value.stanza_boundary_comparison_enabled ? 26U :
         value.candidate_fallback_position != "bottom-right" ? 25U :
         !value.candidate_undo_enabled ? 24U : value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :

@@ -148,11 +148,12 @@ internal sealed class LocalModelStore(string modelRoot, string? storageParent = 
             uri.IdnHost.EndsWith(".huggingface.co", StringComparison.Ordinal) || uri.IdnHost.EndsWith(".hf.co", StringComparison.Ordinal));
 
     internal static async Task FetchAsync(HttpClient client, ModelAsset asset, string target, DownloadOperation operation,
-        long before, long total, CancellationToken token) {
+        long before, long total, CancellationToken token, Func<Uri, bool>? allowedEndpoint = null) {
         var uri = new Uri(asset.Url);
+        allowedEndpoint ??= AllowedDownload;
         HttpResponseMessage? final = null;
         for (int hop = 0; hop < 8; ++hop) {
-            if (!AllowedDownload(uri)) throw new InvalidOperationException("下载跳转到了未经允许的站点。");
+            if (!allowedEndpoint(uri)) throw new InvalidOperationException("下载跳转到了未经允许的站点。");
             var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is Uri redirect) {
                 uri = new Uri(uri, redirect);

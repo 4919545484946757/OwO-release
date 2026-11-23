@@ -64,7 +64,7 @@ int main(const int argc, char** argv) {
     auto invalid_corner = keypad;
     invalid_corner.candidate_fallback_position = "center";
     if (owo::config::validate_config(invalid_corner).ok) return 115;
-    if (!migrated_preview.value.stanza_enabled || !keypad_roundtrip.value.stanza_enabled ||
+    if (migrated_preview.value.stanza_enabled || keypad_roundtrip.value.stanza_enabled ||
         !migrated_preview.value.stanza_boundary_comparison_enabled ||
         !keypad_roundtrip.value.stanza_boundary_comparison_enabled) return 116;
     for (const bool use_collocations : {false, true}) {
@@ -86,22 +86,27 @@ int main(const int argc, char** argv) {
     for (const bool compare_boundaries : {false, true}) {
         auto value = keypad;
         value.syntax_collocation_enabled = true;
-        value.stanza_enabled = false;
+        value.stanza_enabled = true;
         value.stanza_boundary_comparison_enabled = compare_boundaries;
         auto encoded = owo::config::serialize_config(value);
         const auto decoded = owo::config::parse_config(encoded);
         if (!encoded.starts_with("schema_version=27\n") || !decoded.ok || decoded.value != value) return 121;
-        constexpr std::string_view flag = "stanza_enabled=false\n";
+        constexpr std::string_view flag = "stanza_enabled=true\n";
         const auto pos = encoded.find(flag);
         if (pos == std::string::npos) return 122;
         auto invalid = encoded;
         invalid.erase(pos, flag.size());
         if (owo::config::parse_config(invalid).ok) return 123;
+        auto old_off = encoded;
+        old_off.replace(pos, flag.size(), "stanza_enabled=false\n");
+        value.stanza_enabled = false;
+        const auto migrated_off = owo::config::parse_config(old_off);
+        if (!migrated_off.ok || migrated_off.value != value) return 124;
+        const auto compact_off = owo::config::serialize_config(value);
+        const auto normalized_off = owo::config::parse_config(compact_off);
+        if (compact_off.starts_with("schema_version=27\n") || !normalized_off.ok || normalized_off.value != value) return 125;
         encoded.replace(pos, flag.size(), "stanza_enabled=invalid\n");
-        if (owo::config::parse_config(encoded).ok) return 124;
-        value.stanza_enabled = true;
-        const auto reenabled = owo::config::parse_config(owo::config::serialize_config(value));
-        if (!reenabled.ok || reenabled.value != value) return 125;
+        if (owo::config::parse_config(encoded).ok) return 126;
     }
     for (const bool use_syntax : {false, true}) {
         auto disabled = keypad;

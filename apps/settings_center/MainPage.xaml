@@ -442,7 +442,7 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Spacing="3">
                                             <TextBlock Text="启用 Stanza（测试）" Style="{StaticResource SettingTitleStyle}"/>
-                                            <TextBlock Text="仅控制已加载的本地 Stanza。关闭后不分析候选，不影响本地词语搭配或其他排序后端；切换无需重启。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                            <TextBlock Text="默认关闭，仅控制已显式加载的本地 Stanza。切换无需重启，不影响本地词语搭配或其他排序后端。" Style="{StaticResource SettingDescriptionStyle}"/>
                                         </StackPanel>
                                         <ToggleSwitch x:Name="StanzaEnabled" Grid.Column="1" OnContent="开" OffContent="关"
                                                       VerticalAlignment="Center" AutomationProperties.Name="启用 Stanza（测试）"

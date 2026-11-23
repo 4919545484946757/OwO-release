@@ -175,6 +175,11 @@ if ($BundledPluginDirectory) {
         -OutputDirectory (Join-Path $stage 'bundled-plugins') -PluginShell (Join-Path $build 'owo_plugin_shell.exe')
 }
 
+$stagedFiles = @(Get-ChildItem -LiteralPath $stage -File -Recurse -Force)
+. (Join-Path $PSScriptRoot 'release-payload-policy.ps1')
+Assert-OwOReleaseHasNoStanzaPayload -Paths @($stagedFiles | ForEach-Object {
+    $_.FullName.Substring($stage.Length).TrimStart('\', '/')
+})
 $hashLines = Get-ChildItem -LiteralPath $stage -File -Recurse |
     Sort-Object FullName | ForEach-Object {
         $relative = $_.FullName.Substring($stage.Length).TrimStart('\', '/').Replace('\', '/')

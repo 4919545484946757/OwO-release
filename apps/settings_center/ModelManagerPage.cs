@@ -54,6 +54,7 @@ internal sealed partial class ModelManagerPage : UserControl {
         body.Children.Add(Card(Stack(12, ResponsivePair(Stack(4, Heading("API 连接"), _profileCount), add, 380, fitTrailing: true), _profiles)));
         body.Children.Add(Section("0 号候选（暂停）", "自动生成已暂停，等待本地句法搭配的耗时与质量评估。原有配置已保留，本地模型调试和选区功能可继续使用。", _zeroSource, _zero, _zeroMode, _zeroHint));
         body.Children.Add(Section("本地模型", "一键下载 Qwen3-4B 权重及共享 llama.cpp CPU 运行时，用于 0 号候选与离线调试对话。", _localRows));
+        body.Children.Add(CreateStanzaModelSection());
         foreach (var item in new[] { "一档 · 字词与语法", "二档 · 语法与格式", "三档 · 语义优化与扩写" }) _polish.Items.Add(item);
         foreach (var item in new[] { "一档 · 语法修复与注释", "二档 · 逻辑修复与注释", "三档 · 算法优化与注释" }) _code.Items.Add(item);
         body.Children.Add(Heading("功能偏好", 20));

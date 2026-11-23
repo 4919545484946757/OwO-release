@@ -30,9 +30,9 @@ struct AppConfig {
     std::uint32_t candidate_page_size{7};
     bool candidate_selection_numpad{false};
     bool syntax_collocation_enabled{false};
-    // Preserve the original behavior for users who already enabled and run
-    // the local Stanza ranking backend. Neither setting starts the backend.
-    bool stanza_enabled{true};
+    // Stanza is opt-in even if the backend is already running. Neither
+    // setting starts, installs, or downloads the backend.
+    bool stanza_enabled{false};
     bool stanza_boundary_comparison_enabled{true};
     std::uint32_t candidate_wrap_length{12};
     std::string pinyin_preview_location{"candidate"};

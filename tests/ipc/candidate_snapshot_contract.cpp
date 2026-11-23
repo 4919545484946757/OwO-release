@@ -344,6 +344,20 @@ int main() {
     expect("qian", "fenge", "分隔", "前");
     expect("xiufuleisiwenti", "", "", "修复类似问题"); // An intact leading word keeps its lexical guard.
     backend.syntax_trial = true;
+    protocol::Message boundary_request;
+    boundary_request.type = protocol::MessageType::candidate_request;
+    boundary_request.text = "zuoanxianchang";
+    boundary_request.context = "syntax-stanza-default-off";
+    const auto default_base = send(boundary_request);
+    const auto default_final = settle(default_base);
+    if (default_base.candidates.empty() || !same(default_base, default_final) ||
+        default_base.syllables != default_final.syllables || backend.stanza_calls.load() != 0) {
+        std::cerr << "A loaded Stanza backend was used without an explicit opt-in\n";
+        ok = false;
+    }
+    const auto opt_in_generation = monitor.generation();
+    settings.stanza_enabled = true;
+    ok &= writer.save(settings).success && monitor.wait_for_generation(opt_in_generation, 2s);
     for (const bool manual : {false, true}) {
         protocol::Message request;
         request.type = protocol::MessageType::candidate_request;
@@ -376,9 +390,6 @@ int main() {
             ok = false;
         }
     }
-    protocol::Message boundary_request;
-    boundary_request.type = protocol::MessageType::candidate_request;
-    boundary_request.text = "zuoanxianchang";
     boundary_request.context = "syntax-boundary-toggle-live";
     const auto before_toggle = send(boundary_request);
     const auto syntax_generation = monitor.generation();

@@ -8,6 +8,7 @@
     <Compile Include="ModelManagerTests.cs"/>
     <Compile Include="../../apps/settings_center/ModelManagerStore.cs" Link="ModelManagerStore.cs"/>
     <Compile Include="../../apps/settings_center/LocalModelStore.cs" Link="LocalModelStore.cs"/>
+    <Compile Include="../../apps/settings_center/StanzaModelStore.cs" Link="StanzaModelStore.cs"/>
     <Compile Include="../../apps/settings_center/LocalModelInference.cs" Link="LocalModelInference.cs"/>
     <Compile Include="../../apps/settings_center/LocalModelChat.cs" Link="LocalModelChat.cs"/>
     <Compile Include="../../apps/settings_center/DownloadOperation.cs" Link="DownloadOperation.cs"/>

@@ -31,11 +31,16 @@ foreach ($name in @('settings\OwO.Settings.exe', 'settings\OwO.Settings.dll',
 if ((Get-Item -LiteralPath $stage).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked setup staging root is not allowed.' }
 $entries = @(Get-ChildItem -LiteralPath $stage -Recurse -Force)
 if (@($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) { throw 'Linked setup staging entries are not allowed.' }
+. (Join-Path $PSScriptRoot 'release-payload-policy.ps1')
+Assert-OwOReleaseHasNoStanzaPayload -Paths @($entries | Where-Object { -not $_.PSIsContainer } | ForEach-Object {
+    $_.FullName.Substring($stage.Length).TrimStart('\', '/')
+})
 $covered = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $manifest = Join-Path $stage 'SHA256SUMS.txt'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($payload)
 try {
+    Assert-OwOReleaseHasNoStanzaPayload -Paths @($archive.Entries | Where-Object Name | ForEach-Object FullName)
     $manifestName = [IO.Path]::GetFileName($stage) + '/SHA256SUMS.txt'
     $manifestEntries = @($archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $manifestName })
     if ($manifestEntries.Count -ne 1) { throw 'Release ZIP has no unique staging manifest.' }

@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$PublishDirectory = '', [string]$DotnetExe = '', [switch]$VerifyOwOInput)
+param([string]$PublishDirectory = '', [string]$DotnetExe = '', [switch]$VerifyOwOInput, [switch]$StanzaOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -119,6 +119,25 @@ try {
     Check ($null -ne $navigation) 'Model manager navigation missing.'
     $navigation.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Start-Sleep -Milliseconds 500
+    $stanzaStatus = Find-Id $window 'StanzaSyntaxModelStatus'
+    $stanzaDownload = Find-Id $window 'StanzaSyntaxModelDownload'
+    Check ($null -ne $stanzaStatus -and $stanzaStatus.Current.Name -like '*未安装*MiB*') 'Missing Stanza model size or installation status.'
+    Check ($null -ne $stanzaDownload -and $stanzaDownload.Current.IsEnabled) 'Missing separately offered Stanza weights.'
+    $stanzaDirectory = Join-Path $fixture 'models/stanza'
+    Check (!(Test-Path -LiteralPath $stanzaDirectory)) 'Opening Model Manager must not create Stanza files.'
+    $initialConfig = if (Test-Path -LiteralPath $env:OWO_CONFIG_PATH) { (Get-FileHash -LiteralPath $env:OWO_CONFIG_PATH).Hash } else { '' }
+    Invoke $stanzaDownload
+    Start-Sleep -Milliseconds 300
+    Check ($null -ne (Find-Id $window 'InstallStanzaSyntaxModelDialog')) 'Stanza download must require explicit confirmation.'
+    Check (!(Test-Path -LiteralPath $stanzaDirectory)) 'Asking for confirmation must not begin downloading.'
+    Invoke (Find-Name $window '取消')
+    Start-Sleep -Milliseconds 300
+    $afterCancel = if (Test-Path -LiteralPath $env:OWO_CONFIG_PATH) { (Get-FileHash -LiteralPath $env:OWO_CONFIG_PATH).Hash } else { '' }
+    Check (!(Test-Path -LiteralPath $stanzaDirectory) -and $initialConfig -eq $afterCancel) 'Cancelled Stanza download modified local files or enabled the backend.'
+    if ($StanzaOnly) {
+        Write-Output "Stanza model manager UI: $checks checks passed."
+        return
+    }
     foreach ($id in @('TextAssistantEnabled','TextAssistantContext','ZeroCandidateEnabled','ZeroCandidateMode','ModelPreferredLanguage','ModelSecondaryLanguage','ModelPolishLevel','ModelCodeLevel','AddModelApi')) {
         $element = Find-Id $window $id
         Check ($null -ne $element) "Missing model control: $id"

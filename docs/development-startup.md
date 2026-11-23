@@ -11,6 +11,10 @@ D:\0program\OwO\start-owo-dev.cmd -OpenSettings
 D:\0program\OwO\start-owo-dev.cmd -DisableModelHost
 ```
 
+日常开发和候选回归以不启动 Stanza 为基线。常规入口只支持现有的 libime 排序，
+加 `-DisableModelHost` 可进一步只测 Core。Stanza 权重只在模型管理器里手动下载；
+下载权重不会改变普通启动行为。需要重做实验时使用[独立的 Stanza A/B 流程](stanza-dependency-parser.md)。
+
 启动 Core 不再隐式安装、授权或激活五笔插件，不影响现有插件的启用状态。
 需要部署五笔开发插件时显式添加 `-DeployWubi86`；未签名开发包仍要求
 明确了解风险并传入 `-AcceptDevelopmentPackageRisk`，普通启动不需要该参数。

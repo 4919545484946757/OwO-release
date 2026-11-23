@@ -1,6 +1,6 @@
 # 全拼整句依存分析实验：Stanza
 
-这是开发模式后置排序实验，常规安装不会加载 Stanza，也不随包分发模型或 Python。它独立于内置「句法搭配」和 RIME-LMDG，也不生成 0 号候选。
+这是默认关闭的开发模式后置排序实验。正式安装包与便携二进制包不包含 Stanza worker、Python、PyTorch 或模型权重；正常安装和开发启动也不会下载或启动 Stanza。它独立于内置「句法搭配」和 RIME-LMDG，也不生成 0 号候选。
 
 [Stanford Stanza](https://stanfordnlp.github.io/stanza/pipeline.html) 简体中文 GSDSimp 流程输出分词、词性和完整 UD 依存树。OwO 将真实依存边与内置语料搭配比对，需要词对、关系和中心词方向同时匹配，允许超出原来三词间隔的依存关系。不是用“能否解析”给整句判对错：Stanza 可为不自然的候选也分配一棵树。结果只能交换同页、同分区且消费全部拼音的相邻整句；不移动个人学习或上下文优选，不召回隐藏候选，也不能补回未生成的句子。
 
@@ -8,19 +8,20 @@
 
 ## 准备与查看依存树
 
-在项目根目录运行 PowerShell（使用 Python 3.12；预留运行库和权重空间）：
+模型管理器可以手动下载离线权重和 `resources.json`（约 419.8 MiB）。它不会额外安装 Python/PyTorch，也不会启动或启用 Stanza。默认存于 `%LOCALAPPDATA%\OwO\InputMethod\models\stanza\zh-hans-gsdsimp-v1.10.0`；自定义配置根时使用该根下的 `models`。此目录可直接作为下面的 `--models` 或 `--stanza-models` 参数。
+
+试验通常还需在项目根目录手动准备可信 Python 3.12 环境及依赖。例如，已用模型管理器下载权重时：
 
 ```powershell
 python -m venv .\build\dependencies\stanza-cpu
 $python = (Resolve-Path .\build\dependencies\stanza-cpu\Scripts\python.exe).Path
 $worker = (Resolve-Path .\tools\stanza_dependency_worker.py).Path
-$models = Join-Path (Get-Location) 'build\dependencies\stanza-cpu\assets'
+$models = Join-Path $env:LOCALAPPDATA 'OwO\InputMethod\models\stanza\zh-hans-gsdsimp-v1.10.0'
 & $python -m pip install 'torch==2.6.0' 'stanza==1.10.1'
-& $python $worker --models $models --prepare
 & $python $worker --models $models --parse '学生已经参加会议' '他支付了这些劫匪的账单'
 ```
 
-只有 `--prepare` 下载模型；部署时也可按[官方离线布局](https://stanfordnlp.github.io/stanza/download_models.html)复制已准备好的资源。请只使用可信、明确指定的 Python、脚本和权重；[官方简体中文模型卡](https://huggingface.co/stanfordnlp/stanza-zh-hans)标注 Apache-2.0，但这里不打包权重，未来发布前还需核对固定版本及各依赖的通知和许可。
+也可将 `$models` 指到独立的实验目录，手动运行 `& $python $worker --models $models --prepare` 下载，或按[官方离线布局](https://stanfordnlp.github.io/stanza/download_models.html)复制已准备好的资源。`--parse` 不会自动下载。请只使用可信、明确指定的 Python、脚本和权重；[官方简体中文模型卡](https://huggingface.co/stanfordnlp/stanza-zh-hans)标注 Apache-2.0。这里不打包权重，未来若计划随包分发，还需核对固定版本及各依赖的通知和许可。
 
 ## 用真实候选 A/B
 
@@ -35,9 +36,9 @@ $models = Join-Path (Get-Location) 'build\dependencies\stanza-cpu\assets'
     --stanza-models $models --model-timeout-ms 150
 ```
 
-已有开发 Core 也可以配套启动显式指定三个路径的 `owo_model_host.exe --stanza-python <exe> --stanza-worker <py> --stanza-models <目录>`；该实验后端与同一 ModelHost 的 libime 后端互斥。保留正常 Core 的 `--model-host` 及「智能模型排序」开关。需要测试时优先使用隔离 A/B，不自动停止本机的现有 ModelHost 或启用新后端。
+显式选择 `--model-backend stanza --run-model` 仅为本次隔离 A/B 开启 Stanza，不改用户配置。已有开发 Core 也可以配套启动显式指定三个路径的 `owo_model_host.exe --stanza-python <exe> --stanza-worker <py> --stanza-models <目录>`；该实验后端与同一 ModelHost 的 libime 后端互斥。此时需保留 Core 的 `--model-host`，并分别开启「智能模型排序」和「启用 Stanza（测试）」。优先使用隔离 A/B，不必停止本机的现有 ModelHost。
 
-设置中心 → 学习与排序 → 句法分析（测试）→「启用 Stanza（测试）」是独立总开关。关闭后，已加载的 Stanza 保持预热但不再解析新的输入法候选，旧请求不能改变列表；打开后即恢复，无需重启。总开关不自动下载或启动模型，只在已加载本地 Stanza 且「智能模型排序」开启时生效。旧配置默认保持原实验行为；libime、RIME-LMDG 和「句法搭配（实验）」不受影响。
+设置中心 → 学习与排序 → 句法分析（测试）→「启用 Stanza（测试）」是独立总开关。新配置与未显式保存该开关的旧配置一律关闭；已显式记录的开关状态正常保留。关闭后，已加载的 Stanza 保持预热但不再解析新的输入法候选，旧请求不能改变列表；打开后即恢复，无需重启。总开关不自动下载或启动模型，只在已加载本地 Stanza 且「智能模型排序」开启时生效；libime、RIME-LMDG 和「句法搭配（实验）」不受影响。
 
 总开关开启时，可用「比较不同拼音分割生成的整句」单独控制跨分割比较。关闭子开关后，Stanza 仍能比较同一分割下符合条件的相邻整句；不会为跨分割比较解析候选。关闭总开关会保留子开关的值。手动分隔的输入始终不能跨分割换位。
 

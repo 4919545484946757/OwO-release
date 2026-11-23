@@ -1558,7 +1558,7 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
             const auto runtime_config = config_monitor != nullptr
                                             ? config_monitor->snapshot()
                                             : std::shared_ptr<const config::AppConfig>{};
-            const bool stanza_enabled = runtime_config == nullptr || runtime_config->stanza_enabled;
+            const bool stanza_enabled = runtime_config != nullptr && runtime_config->stanza_enabled;
             const bool stanza_cross_boundary_enabled = stanza_enabled &&
                 (runtime_config == nullptr || runtime_config->stanza_boundary_comparison_enabled);
             const bool adaptive_ranking_enabled = runtime_config != nullptr &&
