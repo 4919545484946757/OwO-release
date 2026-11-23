@@ -11,7 +11,8 @@ public sealed partial class MainPage
     private readonly List<SettingsCardBinding> _settingsCards = [];
     private SettingsSnapshot? _settingsBaseline;
     private sealed record SettingsCardBinding(string Key, FrameworkElement Card,
-        string Title, string Keywords, string? SearchPage, Func<bool>? Dependency, string? DependencyHint);
+        string Title, string Keywords, string? SearchPage, Func<bool>? Dependency, string? DependencyHint,
+        FrameworkElement? SearchTarget);
 
     private void InitializeSettingsModules()
     {
@@ -21,8 +22,8 @@ public sealed partial class MainPage
             _settingsEditors.Bind(key, () => SettingsModules.UnsignedNumber(control.Value, min, max, title),
                 value => control.Value = value, control);
         void Card(string key, FrameworkElement card, string title, string keywords,
-                  Func<bool>? dependency = null, string? hint = null, string? page = null) =>
-            _settingsCards.Add(new(key, card, title, keywords, page, dependency, hint));
+                  Func<bool>? dependency = null, string? hint = null, string? page = null, FrameworkElement? searchTarget = null) =>
+            _settingsCards.Add(new(key, card, title, keywords, page, dependency, hint, searchTarget));
 
         _settingsEditors.Bind(nameof(SettingsSnapshot.InputScheme),
             () => PreferredInputScheme, SelectInputScheme);
@@ -89,7 +90,8 @@ public sealed partial class MainPage
         Card(nameof(SettingsSnapshot.UserCompletionMaxSyllables), UserCompletionRangeCard, "最多补全后续音节", "用户词 补全 范围 长短", () => UserCompletion.IsOn, "请先开启用户词拼音补全。");
         Card(nameof(SettingsSnapshot.ModelRankingEnabled), ModelRankingCard, "智能排序", "模型 上下文 本地");
         Card(nameof(SettingsSnapshot.SyntaxCollocationEnabled), SyntaxCollocationCard, "句法搭配（实验）", "句法分析 依存 词语搭配 候选 本地");
-        Card(nameof(SettingsSnapshot.StanzaEnabled), StanzaEnabledCard, "启用 Stanza（测试）", "Stanza 句法分析 整句 实验 本地");
+        Card(nameof(SettingsSnapshot.StanzaEnabled), SyntaxAnalysisEntryCard, "启用 Stanza（测试）",
+            "Stanza 句法分析 整句 实验 本地 总开关", page: "intelligence", searchTarget: StanzaEnabled);
         Card(nameof(SettingsSnapshot.StanzaBoundaryComparisonEnabled), StanzaBoundaryComparisonCard,
             "比较不同拼音分割生成的整句", "Stanza 分词 分割 句法分析 整句 跨分词",
             () => StanzaEnabled.IsOn, "请先启用 Stanza（测试）；原设置已保留。");
@@ -161,7 +163,6 @@ public sealed partial class MainPage
     private void UpdateDependentSettings()
     {
         if (_settingsCards.Count == 0) return;
-        OpenSyntaxAnalysisButton.IsEnabled = ConfigurationScheme.Supports(SettingsCapability.SyntaxCollocation);
         foreach (var binding in _settingsCards) {
             if (ReferenceEquals(binding.Card, InputSchemeCard)) continue; // per-row availability and move boundaries
             var supported = ConfigurationScheme.Supports(_settingsModules.Field(binding.Key).Capability);

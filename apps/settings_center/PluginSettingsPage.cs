@@ -66,10 +66,18 @@ public sealed partial class MainPage
         RenderInstalledPlugins();
         RebuildPluginNavigation(_installedPlugins);
     }
+    private void PluginCatalogFrame_Loaded(object sender, Microsoft.UI.Xaml.RoutedEventArgs args)
+    {
+        if (sender is Microsoft.UI.Xaml.FrameworkElement frame) PluginCardSurface.SizeCatalogFrame(frame);
+    }
+    private void PluginCatalogFrame_SizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs args)
+    {
+        if (sender is Microsoft.UI.Xaml.FrameworkElement frame) PluginCardSurface.SizeCatalogFrame(frame);
+    }
     private void PluginDescription_DataContextChanged(Microsoft.UI.Xaml.FrameworkElement sender, Microsoft.UI.Xaml.DataContextChangedEventArgs args)
     {
         if (sender is not TextBlock text) return;
-        text.Text = (args.NewValue as PluginVersionSnapshot)?.Description ?? "";
+        PluginCardSurface.TrimWithTooltip(text, (args.NewValue as PluginVersionSnapshot)?.Description ?? "");
         text.Visibility = string.IsNullOrWhiteSpace(text.Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     }
     private async void PluginVersionDetails_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs args) {
@@ -332,16 +340,14 @@ public sealed partial class MainPage
         }
     }
 
-    private static StackPanel PluginSettingText(PluginSettingField field)
+    private StackPanel PluginSettingText(PluginSettingField field)
     {
         var title = new TextBlock { Text = field.Title, FontWeight =
             Microsoft.UI.Text.FontWeights.SemiBold };
         var text = new StackPanel { Spacing = 3 };
         text.Children.Add(title);
         if (!string.IsNullOrWhiteSpace(field.Description)) text.Children.Add(new TextBlock {
-            Text = field.Description, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources[
-                "TextFillColorSecondaryBrush"], FontSize = 12,
+            Text = field.Description, Style = (Microsoft.UI.Xaml.Style)Resources["SettingDescriptionStyle"],
         });
         return text;
     }
@@ -412,9 +418,7 @@ public sealed partial class MainPage
             if (opacityField is not null) {
                 colorControls.Children.Add(new Border {
                     Height = 1,
-                    Background = (Microsoft.UI.Xaml.Media.Brush)
-                        Microsoft.UI.Xaml.Application.Current.Resources[
-                            "DividerStrokeColorDefaultBrush"],
+                    Style = (Microsoft.UI.Xaml.Style)Resources["PluginConfigDividerStyle"],
                 });
                 var opacityGrid = new Grid { ColumnSpacing = 24 };
                 opacityGrid.ColumnDefinitions.Add(new ColumnDefinition {
@@ -454,11 +458,7 @@ public sealed partial class MainPage
             cardContent = grid;
         }
         var card = new Border { Child = cardContent, Padding = cardPadding,
-            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(8), BorderThickness = new Microsoft.UI.Xaml.Thickness(1),
-            Background = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources[
-                "CardBackgroundFillColorDefaultBrush"],
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources[
-                "CardStrokeColorDefaultBrush"] };
+            Style = (Microsoft.UI.Xaml.Style)Resources["SettingsCardStyle"] };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(card, "PluginCard_" + field.Key);
         (pagePanel ?? PluginConfigFields).Children.Add(PluginCardSurface.Wrap(card,
             (Microsoft.UI.Xaml.Style)Resources["PluginCardBackingStyle"]));

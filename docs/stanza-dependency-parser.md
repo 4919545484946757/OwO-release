@@ -38,7 +38,7 @@ $models = Join-Path $env:LOCALAPPDATA 'OwO\InputMethod\models\stanza\zh-hans-gsd
 
 显式选择 `--model-backend stanza --run-model` 仅为本次隔离 A/B 开启 Stanza，不改用户配置。已有开发 Core 也可以配套启动显式指定三个路径的 `owo_model_host.exe --stanza-python <exe> --stanza-worker <py> --stanza-models <目录>`；该实验后端与同一 ModelHost 的 libime 后端互斥。此时需保留 Core 的 `--model-host`，并分别开启「智能模型排序」和「启用 Stanza（测试）」。优先使用隔离 A/B，不必停止本机的现有 ModelHost。
 
-设置中心 → 学习与排序 → 句法分析（测试）→「启用 Stanza（测试）」是独立总开关。新配置与未显式保存该开关的旧配置一律关闭；已显式记录的开关状态正常保留。关闭后，已加载的 Stanza 保持预热但不再解析新的输入法候选，旧请求不能改变列表；打开后即恢复，无需重启。总开关不自动下载或启动模型，只在已加载本地 Stanza 且「智能模型排序」开启时生效；libime、RIME-LMDG 和「句法搭配（实验）」不受影响。
+设置中心 → 学习与排序 →「句法分析（测试）」行右侧是独立的 Stanza 总开关；点击该行其他位置进入明细。新配置与未显式保存该开关的旧配置一律关闭；已显式记录的开关状态正常保留。关闭后，已加载的 Stanza 保持预热但不再解析新的输入法候选，旧请求不能改变列表；打开后即恢复，无需重启。总开关不自动下载或启动模型，只在已加载本地 Stanza 且「智能模型排序」开启时生效；libime、RIME-LMDG 和「句法搭配（实验）」不受影响。
 
 总开关开启时，可用「比较不同拼音分割生成的整句」单独控制跨分割比较。关闭子开关后，Stanza 仍能比较同一分割下符合条件的相邻整句；不会为跨分割比较解析候选。关闭总开关会保留子开关的值。手动分隔的输入始终不能跨分割换位。
 

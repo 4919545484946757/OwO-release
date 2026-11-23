@@ -28,6 +28,9 @@
                 <Setter Property="Background" Value="{ThemeResource SettingsContentBackgroundBrush}"/>
                 <Setter Property="CornerRadius" Value="8"/>
             </Style>
+            <Style x:Key="PluginConfigDividerStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+            </Style>
             <!-- Fit the switch and state label instead of reserving the default minimum width. -->
             <Style TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
                 <Setter Property="MinWidth" Value="0"/>
@@ -406,20 +409,24 @@
                                         <ToggleSwitch x:Name="ModelRanking" Grid.Column="1" VerticalAlignment="Center" Toggled="DependentSetting_Toggled"/>
                                     </Grid>
                                 </Border>
-                                <Border x:Name="SyntaxAnalysisEntryCard" Style="{StaticResource SettingsCardStyle}">
-                                    <Button x:Name="OpenSyntaxAnalysisButton" Click="OpenSyntaxAnalysis_Click"
-                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                            Background="Transparent" BorderThickness="0" Padding="0"
-                                            AutomationProperties.Name="句法分析（测试）">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <StackPanel Spacing="3">
-                                                <TextBlock Text="句法分析（测试）" Style="{StaticResource SettingTitleStyle}"/>
-                                                <TextBlock Text="配置本地词语搭配和 Stanza 整句比较。" Style="{StaticResource SettingDescriptionStyle}"/>
-                                            </StackPanel>
-                                            <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="12"/>
-                                        </Grid>
-                                    </Button>
+                                <Border x:Name="SyntaxAnalysisEntryCard" Style="{StaticResource SettingsCardStyle}" Padding="0">
+                                    <Grid>
+                                        <Button Click="OpenSyntaxAnalysis_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                Background="Transparent" BorderThickness="0" Padding="16,12"
+                                                AutomationProperties.Name="打开句法分析（测试）设置" AutomationProperties.AutomationId="SyntaxAnalysisSettingsButton">
+                                            <Grid>
+                                                <StackPanel Spacing="3" Margin="0,0,94,0">
+                                                    <TextBlock Text="句法分析（测试）" Style="{StaticResource SettingTitleStyle}"/>
+                                                    <TextBlock Text="开关只控制本地 Stanza；点击可配置词语搭配和整句比较。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                                </StackPanel>
+                                                <FontIcon Glyph="&#xE76C;" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Button>
+                                        <ToggleSwitch x:Name="StanzaEnabled" Margin="0,0,40,0" HorizontalAlignment="Right"
+                                                      OnContent="开" OffContent="关" VerticalAlignment="Center"
+                                                      AutomationProperties.Name="Stanza 句法分析总开关" AutomationProperties.AutomationId="StanzaEnabled"
+                                                      Toggled="DependentSetting_Toggled"/>
+                                    </Grid>
                                 </Border>
                                 <Border x:Name="SyntaxCollocationCard" Style="{StaticResource SettingsCardStyle}">
                                     <Grid ColumnSpacing="16">
@@ -432,21 +439,6 @@
                                             <TextBlock Text="依据本地搭配库检查主谓、动宾和定中关系，允许跨过合适的修饰成分。默认关闭，不上传输入数据。" Style="{StaticResource SettingDescriptionStyle}"/>
                                         </StackPanel>
                                         <ToggleSwitch x:Name="SyntaxCollocation" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center" Toggled="DependentSetting_Toggled"/>
-                                    </Grid>
-                                </Border>
-                                <Border x:Name="StanzaEnabledCard" Style="{StaticResource SettingsCardStyle}">
-                                    <Grid ColumnSpacing="16">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Spacing="3">
-                                            <TextBlock Text="启用 Stanza（测试）" Style="{StaticResource SettingTitleStyle}"/>
-                                            <TextBlock Text="默认关闭，仅控制已显式加载的本地 Stanza。切换无需重启，不影响本地词语搭配或其他排序后端。" Style="{StaticResource SettingDescriptionStyle}"/>
-                                        </StackPanel>
-                                        <ToggleSwitch x:Name="StanzaEnabled" Grid.Column="1" OnContent="开" OffContent="关"
-                                                      VerticalAlignment="Center" AutomationProperties.Name="启用 Stanza（测试）"
-                                                      Toggled="DependentSetting_Toggled"/>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="StanzaBoundaryComparisonCard" Style="{StaticResource SettingsCardStyle}">
@@ -799,14 +791,16 @@
                                     <StackPanel x:Name="PluginVersionGroups" Spacing="14">
                                         <StackPanel.Resources>
                                             <DataTemplate x:Key="InstalledPluginTemplate">
-                                                <Grid Margin="0,0,0,8">
+                                                <Grid Margin="0,0,0,8" HorizontalAlignment="Stretch"
+                                                      Loaded="PluginCatalogFrame_Loaded" SizeChanged="PluginCatalogFrame_SizeChanged">
                                                     <Border Background="{ThemeResource SettingsContentBackgroundBrush}" CornerRadius="8" IsHitTestVisible="False"/>
                                                     <Border x:Name="PluginDefaultSurface" Background="{ThemeResource ControlFillColorDefaultBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                                                             BorderThickness="1" CornerRadius="8" IsHitTestVisible="False"/>
                                                     <Border x:Name="PluginDisabledSurface" Background="{ThemeResource PluginDisabledFill}" CornerRadius="8" Opacity="{Binding InactiveEmphasis}" IsHitTestVisible="False"/>
                                                     <Button Style="{StaticResource PluginCatalogCardButtonStyle}" Tag="{Binding}" Click="PluginVersionSettings_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                                             HorizontalContentAlignment="Stretch" Padding="16,12,16,50" CornerRadius="8"
-                                                            AutomationProperties.AutomationId="InstalledPluginCard" AutomationProperties.Name="{Binding SettingsLabel}">
+                                                            AutomationProperties.AutomationId="InstalledPluginCard" AutomationProperties.Name="{Binding SettingsLabel}"
+                                                            AutomationProperties.HelpText="{Binding Description}">
                                                         <Button.Resources>
                                                             <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="PluginCardHoverTint"/>
                                                             <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="PluginCardHoverTint"/>
@@ -819,7 +813,9 @@
                                                                 <FontIcon Glyph="&#xE74C;" FontSize="20" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                                             </Border>
                                                             <StackPanel Grid.Column="1" Spacing="6">
-                                                                <TextBlock Text="{Binding Title}" Style="{StaticResource SettingTitleStyle}"/>
+                                                                <TextBlock Text="{Binding Title}" Style="{StaticResource SettingTitleStyle}"
+                                                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                                           ToolTipService.ToolTip="{Binding Title}"/>
                                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                                     <Border Style="{StaticResource PluginStateBadgeStyle}">
                                                                         <StackPanel Orientation="Horizontal" Spacing="5">
@@ -841,7 +837,8 @@
                                                                         </StackPanel>
                                                                     </Border>
                                                                 </StackPanel>
-                                                                <TextBlock x:Name="PluginCardDescription" DataContextChanged="PluginDescription_DataContextChanged" Visibility="Collapsed" TextWrapping="Wrap" MaxWidth="480" HorizontalAlignment="Left"
+                                                                <TextBlock x:Name="PluginCardDescription" DataContextChanged="PluginDescription_DataContextChanged" Visibility="Collapsed"
+                                                                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" MaxWidth="480" HorizontalAlignment="Left"
                                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                                             </StackPanel>
                                                             <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"/>
@@ -866,11 +863,11 @@
                                         </StackPanel.Resources>
                                         <StackPanel x:Name="PluginEnabledGroup" Visibility="Collapsed" Spacing="7">
                                             <TextBlock x:Name="PluginEnabledHeading" FontSize="17" AutomationProperties.HeadingLevel="Level2"/>
-                                            <ItemsControl x:Name="PluginEnabledVersions" ItemTemplate="{StaticResource InstalledPluginTemplate}"/>
+                                            <ItemsControl x:Name="PluginEnabledVersions" ItemTemplate="{StaticResource InstalledPluginTemplate}" HorizontalContentAlignment="Stretch"/>
                                         </StackPanel>
                                         <StackPanel x:Name="PluginDisabledGroup" Visibility="Collapsed" Spacing="7">
                                             <TextBlock x:Name="PluginDisabledHeading" FontSize="17" AutomationProperties.HeadingLevel="Level2"/>
-                                            <ItemsControl x:Name="PluginDisabledVersions" ItemTemplate="{StaticResource InstalledPluginTemplate}"/>
+                                            <ItemsControl x:Name="PluginDisabledVersions" ItemTemplate="{StaticResource InstalledPluginTemplate}" HorizontalContentAlignment="Stretch"/>
                                         </StackPanel>
                                     </StackPanel>
                                     </StackPanel>

@@ -23,6 +23,8 @@ public sealed partial class MainPage
             !_installedPlugins.All(p => p.Id.StartsWith("org.owo.fixture.catalog-", StringComparison.Ordinal)))
             throw new InvalidOperationException("Expected two versions of one disposable fixture plugin.");
         var checks = new List<string>();
+        var progress = Path.Combine(root, "plugin-catalog-stage.txt");
+        void Stage(string phase) => File.WriteAllText(progress, phase);
         void Check(bool value, string label) {
             if (!value) throw new InvalidOperationException(label);
             checks.Add(label);
@@ -42,12 +44,33 @@ public sealed partial class MainPage
         SettingsNavigation.SelectedItem = PluginNavigationItem;
         ShowPage("plugins");
         await Task.Delay(180);
-        UpdateLayout();
+        Stage("installed cards layout");
         var cards = VisualDescendants(PluginVersionGroups).OfType<Button>()
             .Where(button => AutomationProperties.GetAutomationId(button) == "InstalledPluginCard").ToArray();
         Check(cards.Length == 2 && cards.All(button => button.ActualWidth > 200), "each version has a full-width accessible card button");
         var oldCard = cards.Single(button => (button.Tag as PluginVersionSnapshot)?.Version == old.Version);
         var latestCard = cards.Single(button => (button.Tag as PluginVersionSnapshot)?.Version == latest.Version);
+        var installedFrames = cards.Select(card => (FrameworkElement)VisualTreeHelper.GetParent(card)).ToArray();
+        Stage("online card construction");
+        var discoveryCard = PluginDiscoveryView.CreateCatalogCard(new string('名', 96), new string('x', 120),
+            "1.0.0 · 可安装 · 32 MiB", new Button { Content = "下载并安装" }, (Style)Resources["PluginCardBackingStyle"]);
+        PluginVersionGroups.Children.Add(discoveryCard);
+        try {
+            await Task.Delay(180);
+            Stage("catalog dimensions");
+            var frames = installedFrames.Append(discoveryCard).ToArray();
+            bool SameFrame() => frames.All(frame => frame.ActualWidth > 200 && frame.ActualHeight > 140 &&
+                Math.Abs(frame.ActualWidth - frames[0].ActualWidth) < 1 &&
+                Math.Abs(frame.ActualHeight - frames[0].ActualHeight) < 1);
+            Check(SameFrame(), "enabled, disabled, and online plugin cards share dimensions");
+            var originalWidth = PluginVersionGroups.MaxWidth;
+            try {
+                Stage("narrow catalog dimensions");
+                PluginVersionGroups.MaxWidth = Math.Max(240, Math.Floor(frames[0].ActualWidth * 0.66));
+                await Task.Delay(180);
+                Check(SameFrame(), "catalog cards remain equal in a narrow viewport with long text");
+            } finally { PluginVersionGroups.MaxWidth = originalWidth; }
+        } finally { PluginVersionGroups.Children.Remove(discoveryCard); }
         Check(PluginEnabledHeading.Text == "已启用 · 1" && PluginDisabledHeading.Text == "未启用 · 1" &&
             VisualDescendants(PluginEnabledVersions).Contains(latestCard) && VisualDescendants(PluginDisabledVersions).Contains(oldCard),
             "active and inactive versions appear in separate counted sections");
@@ -57,8 +80,9 @@ public sealed partial class MainPage
             "card background uses the standard surface and only adds a fill when inactive");
         Check(cards.All(card => VisualDescendants(card).OfType<Border>().Any(logo => logo.Name == "PluginLogoSlot" && logo.ActualWidth == 44)) &&
             cards.All(card => VisualDescendants(card).OfType<TextBlock>().Any(text => text.Name == "PluginCardDescription" &&
-                text.ActualWidth <= 480 && text.TextWrapping == TextWrapping.Wrap && text.MaxLines == 0)),
-            "logo slot and full wrapped summary use bounded space");
+                text.ActualWidth <= 480 && text.TextWrapping == TextWrapping.Wrap && text.MaxLines == 2 &&
+                text.TextTrimming == TextTrimming.CharacterEllipsis && Equals(ToolTipService.GetToolTip(text), text.Text))),
+            "logo slot and bounded summary retain full text in the tooltip");
         var oldTexts = VisualDescendants(oldCard).OfType<TextBlock>().Select(text => text.Text).ToArray();
         var latestTexts = VisualDescendants(latestCard).OfType<TextBlock>().Select(text => text.Text).ToArray();
         Check(oldTexts.Contains("未启用") && oldTexts.Contains("未授权") && latestTexts.Contains("已启用") && latestTexts.Contains("已授权"),
@@ -66,12 +90,46 @@ public sealed partial class MainPage
         Check(old.Description.Length > 0 && oldTexts.Contains(old.Description) && latestTexts.Contains("Catalog manifest summary") &&
             oldTexts.Concat(latestTexts).All(text => !text.Contains("申请：") && !text.Contains(old.Id)),
             "catalog shows package summary (manifest or legacy schema), without risk and permissions text");
+        Stage("configuration navigation");
         ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(oldCard)).Invoke();
         await Task.Delay(150);
         Check(_pluginSettings?.Plugin.Version == old.Version && _currentPage == $"plugin:{old.Id}:{old.Version}",
             "card body opens exact historical version configuration");
         var editor = _pluginSettings!;
         var firstControl = _pluginConfigControls.Values.First();
+        var colorField = editor.Fields.First(field => field.Format == "color");
+        if (_pluginConfigPageSelector is not null)
+            _pluginConfigPageSelector.SelectedItem = editor.Pages.First(page => page.Id == colorField.PageId);
+        _pluginConfigExpanders[colorField.Key].IsExpanded = true;
+        await Task.Delay(120);
+        Stage("configuration theme resources");
+        var card = VisualDescendants(PluginConfigFields).OfType<Border>().First(border =>
+            AutomationProperties.GetAutomationId(border) == "PluginCard_" + colorField.Key);
+        var description = VisualDescendants(card).OfType<TextBlock>().First(text =>
+            Equals(text.Style, Resources["SettingDescriptionStyle"]));
+        var divider = VisualDescendants(card).OfType<Border>().First(border =>
+            Equals(border.Style, Resources["PluginConfigDividerStyle"]));
+        var themeRoot = (FrameworkElement)XamlRoot.Content;
+        var previousTheme = themeRoot.RequestedTheme;
+        var valuesBefore = JsonSerializer.Serialize(CapturePluginValues());
+        (Windows.UI.Color, Windows.UI.Color, Windows.UI.Color, Windows.UI.Color) Brushes() =>
+            (((SolidColorBrush)card.Background).Color, ((SolidColorBrush)card.BorderBrush).Color,
+             ((SolidColorBrush)description.Foreground).Color, ((SolidColorBrush)divider.Background).Color);
+        try {
+            themeRoot.RequestedTheme = ElementTheme.Light;
+            await Task.Delay(130);
+            var light = Brushes();
+            themeRoot.RequestedTheme = ElementTheme.Dark;
+            await Task.Delay(130);
+            var dark = Brushes();
+            Check(new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ||
+                (!light.Item1.Equals(dark.Item1) && !light.Item2.Equals(dark.Item2) &&
+                 !light.Item3.Equals(dark.Item3) && !light.Item4.Equals(dark.Item4)),
+                "configuration card, outline, help text and divider follow the current theme");
+            Check(valuesBefore == JsonSerializer.Serialize(CapturePluginValues()) &&
+                  ReferenceEquals(firstControl, _pluginConfigControls.Values.First()),
+                "live theme changes preserve plugin editors and explicit values");
+        } finally { themeRoot.RequestedTheme = previousTheme; }
         await LoadPluginsAsync();
         Check(ReferenceEquals(editor, _pluginSettings) && ReferenceEquals(firstControl, _pluginConfigControls.Values.First()),
             "unchanged refresh preserves editor and controls");

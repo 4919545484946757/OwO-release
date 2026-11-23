@@ -1,10 +1,27 @@
 ﻿[CmdletBinding()]
-param([string]$PublishDirectory = '', [switch]$FreshAutoSaveDefaults, [switch]$CandidateUndoOnly, [switch]$CandidateFallbackOnly)
+param([string]$PublishDirectory = '', [switch]$FreshAutoSaveDefaults, [switch]$CandidateUndoOnly, [switch]$CandidateFallbackOnly,
+    [switch]$CandidateColumnsOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+if ($CandidateColumnsOnly) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class OwOCandidateLayoutWindow {
+    [DllImport("user32")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32")] private static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    public static bool Resize(IntPtr hwnd, int width, int height) {
+        ShowWindow(hwnd, 9); // Restore a window that was opened maximized.
+        double scale = GetDpiForWindow(hwnd) / 96.0;
+        return scale > 0 && SetWindowPos(hwnd, IntPtr.Zero, 0, 0, (int)(width * scale), (int)(height * scale), 0x16);
+    }
+}
+'@
+}
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (-not $PublishDirectory) { $PublishDirectory = Join-Path $projectRoot 'build\settings-publish\win-x64' }
 $publish = (Resolve-Path -LiteralPath $PublishDirectory).Path
@@ -74,6 +91,43 @@ function Wait-Enabled($window, [string]$id) {
     } until ([DateTime]::UtcNow -ge $deadline)
     throw "Control did not become ready: $id"
 }
+function Test-CandidateColumns($window, [IntPtr]$hwnd) {
+    if (-not [OwOCandidateLayoutWindow]::Resize($hwnd, 1420, 1050)) { throw 'Could not size the test Settings window.' }
+    $ids = @('CandidateOrderLayout', 'CandidateCommitLayout', 'CandidatePunctuationLayout', 'CandidateAltCodeLayout')
+    foreach ($wide in @($true, $false)) {
+        if (-not $wide -and -not [OwOCandidateLayoutWindow]::Resize($hwnd, 650, 1050)) { throw 'Could not size narrow Settings window.' }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            Start-Sleep -Milliseconds 150
+            $rect = @{}
+            foreach ($id in $ids) {
+                $heading = Find-Id $window $id
+                if ($null -ne $heading -and -not $heading.Current.BoundingRectangle.IsEmpty) {
+                    $rect[$id] = $heading.Current.BoundingRectangle
+                }
+            }
+            $ok = $false
+            if ($rect.ContainsKey($ids[0]) -and $rect.ContainsKey($ids[1]) -and $rect.ContainsKey($ids[2]) -and
+                (-not $wide -or $rect.ContainsKey($ids[3]))) {
+                $order = $rect[$ids[0]]; $commit = $rect[$ids[1]]; $punctuation = $rect[$ids[2]]; $alt = $rect[$ids[3]]
+                if ($wide) {
+                    $ok = [Math]::Abs($order.Top - $commit.Top) -le 2 -and $commit.Left -gt $order.Right -and
+                        [Math]::Abs($punctuation.Left - $order.Left) -le 2 -and [Math]::Abs($alt.Left - $commit.Left) -le 2 -and
+                        $punctuation.Top -gt $order.Bottom -and $punctuation.Top + 4 -lt $alt.Top
+                } else {
+                    $ok = [Math]::Abs($order.Left - $commit.Left) -le 2 -and
+                        [Math]::Abs($order.Left - $punctuation.Left) -le 2 -and $commit.Top -gt $punctuation.Bottom -and
+                        ($null -eq $alt -or ([Math]::Abs($order.Left - $alt.Left) -le 2 -and $alt.Top -gt $commit.Bottom))
+                }
+            }
+        } until ($ok -or [DateTime]::UtcNow -ge $deadline)
+        if (-not $ok) {
+            $positions = $ids | ForEach-Object { "${_}: $($rect[$_])" }
+            throw "Unexpected candidate columns (wide=$wide). $($positions -join '; ')"
+        }
+        $script:checks++
+    }
+}
 function Select-Scheme($window, $process, [string]$name, [string]$comboId = 'InputScheme') {
     if ($comboId -eq 'InputScheme') { Navigate $window '输入方案' }
     $combo = Find-Id $window $comboId
@@ -98,7 +152,7 @@ function Select-Scheme($window, $process, [string]$name, [string]$comboId = 'Inp
     Start-Sleep -Milliseconds 300
 }
 
-$fixtureSchemes = if ($CandidateUndoOnly -or $CandidateFallbackOnly) { @('full_pinyin') } else { @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie') }
+$fixtureSchemes = if ($CandidateUndoOnly -or $CandidateFallbackOnly -or $CandidateColumnsOnly) { @('full_pinyin') } else { @('full_pinyin', 'exact_code', 'plugin:example.input/cangjie') }
 foreach ($scheme in $fixtureSchemes) {
     $fixture = Join-Path $testRoot ($scheme -replace '[^a-zA-Z0-9_]', '_')
     [void](New-Item -ItemType Directory -Path $fixture)
@@ -157,6 +211,11 @@ foreach ($scheme in $fixtureSchemes) {
             continue
         }
         Navigate $window '候选与输入'
+        if ($CandidateColumnsOnly) {
+            Test-CandidateColumns $window $process.MainWindowHandle
+            Write-Output 'PASS: candidate columns share the top edge, stack independently, and collapse at narrow widths.'
+            continue
+        }
         Check-Enabled $window 'CandidateUndo' $phonetic
         if ($CandidateUndoOnly) {
             if ($phonetic) {

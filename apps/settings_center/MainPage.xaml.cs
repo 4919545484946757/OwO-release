@@ -331,7 +331,7 @@ public sealed partial class MainPage : Page
         Add("更新与资源下载", "GitHub 版本 更新 下载 插件 词库 字典 模型 网络", "general", OnlineDistributionHost);
         foreach (var binding in _settingsCards)
             _baseSearchItems.Add(new SearchItem(binding.Title, binding.Keywords,
-                binding.SearchPage ?? _settingsModules.PageFor(binding.Key), binding.Card,
+                binding.SearchPage ?? _settingsModules.PageFor(binding.Key), binding.SearchTarget ?? binding.Card,
                 Capability: _settingsModules.Field(binding.Key).Capability));
         foreach (var option in PunctuationOptions)
             _baseSearchItems.Add(new SearchItem($"中文标点 · {option.Name}",

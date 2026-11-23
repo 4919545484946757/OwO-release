@@ -8,7 +8,7 @@ internal sealed class PluginDiscoveryView : UserControl
 {
     private readonly OnlineDistribution _client = new();
     private readonly OnlinePluginCatalog _catalog;
-    private readonly StackPanel _cards = new() { Spacing = 10 };
+    private readonly StackPanel _cards = new() { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Action<string, InfoBarSeverity> _reportStatus;
     private readonly DownloadProgressView _progress = new("PluginDownload");
     private readonly Func<string, CancellationToken, DownloadOperation> _beginDownload;
@@ -34,7 +34,7 @@ internal sealed class PluginDiscoveryView : UserControl
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         toolbar.Children.Add(_refresh); body.Children.Add(toolbar);
         body.Children.Add(_updatesOnly); body.Children.Add(_progress); body.Children.Add(_cards);
-        Content = body;
+        Content = body; HorizontalContentAlignment = HorizontalAlignment.Stretch;
         AutomationProperties.SetAutomationId(_refresh, "PluginCatalogRefresh");
         _refresh.Click += async (_, _) => await RefreshCatalogAsync(refresh: true);
         _updatesOnly.Checked += (_, _) => Render(); _updatesOnly.Unchecked += (_, _) => Render();
@@ -66,9 +66,6 @@ internal sealed class PluginDiscoveryView : UserControl
             .Where(r => _updatesOnly.IsChecked != true || PluginManagerCatalog.OnlineState(r, _installed) == "可更新").ToList();
         foreach (var resource in matched) {
             var state = PluginManagerCatalog.OnlineState(resource, _installed);
-            var content = new StackPanel { Spacing = 8 };
-            content.Children.Add(new TextBlock { Text = resource.Name, FontSize = 18, TextWrapping = TextWrapping.Wrap });
-            content.Children.Add(new TextBlock { Text = $"{resource.Id}\n{resource.Version} · {state} · {resource.Asset.Size / 1048576.0:F1} MiB", TextWrapping = TextWrapping.Wrap });
             var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var download = new Button { Content = state == "可更新" ? "下载更新" : state == "可安装" ? "下载并安装" : "管理本机版本", IsEnabled = _operation is null };
             download.Click += async (_, _) => {
@@ -90,22 +87,39 @@ internal sealed class PluginDiscoveryView : UserControl
             details.Click += async (_, _) => await RunAsync(async _ => {
                 await ConfirmAsync("插件详情", $"{resource.Name}\n{resource.Id} {resource.Version}\n状态：{state}\n许可：{resource.License}\n来源：{OnlineDistribution.Repository}\nSHA-256：{resource.Asset.Sha256}\n\n目录不授予任何权限。实际申请的权限与信任状态在下载后的包预检中显示。", "知道了");
             });
-            _actions.Add(download); _actions.Add(details); commands.Children.Add(download); commands.Children.Add(details); content.Children.Add(commands);
-            var card = (Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
-                <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                        Padding="16" CornerRadius="8" BorderThickness="1"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
-                """);
-            card.Child = content;
-            var frame = new Grid(); frame.Children.Add(PluginCardSurface.Wrap(card, _cardBackingStyle));
-            frame.Children.Add(new Border {
-                BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(120, 0, 0, 0)),
-                BorderThickness = new Thickness(3, 0, 0, 0), CornerRadius = new CornerRadius(8), IsHitTestVisible = false
-            });
-            _cards.Children.Add(frame);
+            _actions.Add(download); _actions.Add(details); commands.Children.Add(download); commands.Children.Add(details);
+            _cards.Children.Add(CreateCatalogCard(resource.Name, resource.Id,
+                $"{resource.Version} · {state} · {resource.Asset.Size / 1048576.0:F1} MiB", commands, _cardBackingStyle));
         }
         if (matched.Count == 0) _cards.Children.Add(new TextBlock { Text = catalog.Resources.Count == 0 ? "官方目录暂无插件。" : "没有匹配的在线插件。" });
+    }
+    internal static Grid CreateCatalogCard(string name, string id, string summary, FrameworkElement commands, Style backingStyle) {
+        var content = new Grid { RowSpacing = 8 };
+        content.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        content.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        var body = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
+        var heading = new TextBlock { FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis };
+        PluginCardSurface.TrimWithTooltip(heading, name);
+        var identity = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 2 };
+        PluginCardSurface.TrimWithTooltip(identity, id);
+        var detail = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+        PluginCardSurface.TrimWithTooltip(detail, summary);
+        body.Children.Add(heading); body.Children.Add(identity); body.Children.Add(detail);
+        content.Children.Add(body); Grid.SetRow(commands, 1); content.Children.Add(commands);
+        var card = new Border { Child = content, Padding = new Thickness(16, 12, 16, 12),
+            Style = (Style)Application.Current.Resources["OwOSettingsCardStyle"] };
+        var frame = new Grid();
+        PluginCardSurface.SizeCatalogFrame(frame);
+        frame.Loaded += (_, _) => PluginCardSurface.SizeCatalogFrame(frame);
+        frame.SizeChanged += (_, _) => PluginCardSurface.SizeCatalogFrame(frame);
+        frame.Children.Add(PluginCardSurface.Wrap(card, backingStyle));
+        frame.Children.Add(new Border {
+            BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(120, 0, 0, 0)),
+            BorderThickness = new Thickness(3, 0, 0, 0), CornerRadius = new CornerRadius(8), IsHitTestVisible = false
+        });
+        return frame;
     }
     private async Task RunAsync(Func<CancellationToken, Task> action, bool catalogRefresh = false) {
         if (_operation is not null) return;

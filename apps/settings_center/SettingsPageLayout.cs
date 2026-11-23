@@ -30,21 +30,24 @@ public sealed partial class MainPage
             SettingsSection("候选栏", "先设置拼音显示位置，再调整候选数量与长词换行。",
                 [PinyinPreviewLocationCard, CandidatePageSizeCard, CandidateWrapLengthCard], "CandidateDisplayLayout"),
             SettingsColumns(
-                SettingsSection("列表顺序", "控制词语与单字在一页中的位置。", [CandidatePartitionCard, CandidateSingleCharacterFirstCard], "CandidateOrderLayout"),
-                SettingsSection("确认与上屏", "控制上屏、撤销和离开输入位置时的处理。", [CandidateImmediateCommitCard, CandidateUndoCard, FocusLossCommitCard], "CandidateCommitLayout")),
-            SettingsColumns(
-                SettingsSection("拼音与标点", "选择如何将符号带入当前输入。", [PinyinSymbolCompatibilityCard, ChinesePunctuationCard]),
-                SettingsSection("Alt 数字符号", "调整代码结果预览和浏览行为。", [AltCodePreviewCard, AltCodePreviewPageSizeCard, AltCodePreviewWheelCard])));
+                CandidateSettingsColumn(
+                    SettingsSection("列表顺序", "控制词语与单字在一页中的位置。", [CandidatePartitionCard, CandidateSingleCharacterFirstCard], "CandidateOrderLayout"),
+                    SettingsSection("拼音与标点", "选择如何将符号带入当前输入。", [PinyinSymbolCompatibilityCard, ChinesePunctuationCard], "CandidatePunctuationLayout")),
+                CandidateSettingsColumn(
+                    SettingsSection("确认与上屏", "控制上屏、撤销和离开输入位置时的处理。", [CandidateImmediateCommitCard, CandidateUndoCard, FocusLossCommitCard], "CandidateCommitLayout"),
+                    SettingsSection("Alt 数字符号", "调整代码结果预览和浏览行为。", [AltCodePreviewCard, AltCodePreviewPageSizeCard, AltCodePreviewWheelCard], "CandidateAltCodeLayout"))));
         _learningSettingsLayout = SettingsStack(12,
             SettingsColumns(
                 SettingsSection("词频学习", "调整已上屏词语对后续候选的影响。", [UserLearningCard, LearningSensitivityCard], "LearningFrequencyLayout"),
                 SettingsSection("用户词补全", "控制只输入词语的一部分时，是否以及何时出现已学词语。", [UserCompletionCard, UserCompletionRangeCard], "LearningCompletionLayout")),
             SettingsSection("候选辅助排序", "本地排序与选区大模型功能独立。", [ModelRankingCard, ModelTimeoutCard, SyntaxAnalysisEntryCard], "LearningRankingLayout"));
         var syntaxBack = new Button { Content = "返回学习与排序" };
+        AutomationProperties.SetAutomationId(syntaxBack, "SyntaxAnalysisBackButton");
         syntaxBack.Click += (_, _) => ShowPage("intelligence");
         _syntaxSettingsLayout = SettingsStack(12, syntaxBack,
             SettingsSection("本地词语搭配", null, [SyntaxCollocationCard], "SyntaxCollocationLayout"),
-            SettingsSection("Stanza 整句比较", null, [StanzaEnabledCard, StanzaBoundaryComparisonCard], "StanzaBoundaryLayout"));
+            SettingsSection("Stanza 整句比较", "总开关在学习与排序页，不影响本地词语搭配或其他排序后端。",
+                [StanzaBoundaryComparisonCard], "StanzaBoundaryLayout"));
         NativeSettingsContent.Children.Add(InputSchemeCard);
         NativeSettingsContent.Children.Add(_candidateSettingsLayout);
         NativeSettingsContent.Children.Add(_learningSettingsLayout);
@@ -80,6 +83,15 @@ public sealed partial class MainPage
         var stack = new StackPanel { Spacing = spacing };
         foreach (var child in children) stack.Children.Add(child);
         return stack;
+    }
+
+    private static StackPanel CandidateSettingsColumn(params UIElement[] children)
+    {
+        // Let each list follow its own card heights instead of reserving a
+        // shared row for the taller card in the other column.
+        var column = SettingsStack(12, children);
+        column.VerticalAlignment = VerticalAlignment.Top;
+        return column;
     }
 
     private Border SettingsSection(string title, string? description, IReadOnlyList<FrameworkElement> rows, string? id = null, bool compact = false)

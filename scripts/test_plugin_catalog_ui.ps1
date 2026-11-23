@@ -37,7 +37,11 @@ $start.EnvironmentVariables['OWO_PLUGIN_STORE_PATH'] = $store
 $process = [Diagnostics.Process]::Start($start)
 try {
     if (!$process.WaitForExit(45000)) { throw 'Plugin catalog UI test timed out.' }
-    if ($process.ExitCode -ne 0) { throw 'Plugin catalog UI regression failed; see setup-startup.log.' }
+    if ($process.ExitCode -ne 0) {
+        $checkpoint = Join-Path $config 'plugin-catalog-stage.txt'
+        $phase = if (Test-Path -LiteralPath $checkpoint) { Get-Content -LiteralPath $checkpoint -Raw } else { 'startup' }
+        throw "Plugin catalog UI regression failed at $phase; see setup-startup.log."
+    }
     $report = Join-Path $config 'plugin-catalog-report.json'
     $checks = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
     if ($checks.Count -lt 16) { throw 'Incomplete plugin catalog report.' }
