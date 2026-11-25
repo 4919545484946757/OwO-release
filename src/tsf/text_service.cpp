@@ -1355,7 +1355,7 @@ bool TextService::should_eat_key(const WPARAM key) const noexcept {
     if (key == VK_BACK || key == VK_ESCAPE) return true;
     if (key == VK_NEXT || key == VK_OEM_6)
         return candidates_expanded_ ||
-               candidate_request_pending_ || has_more_candidates_;
+               candidate_page_navigation_pending() || has_more_candidates_;
     if (key == VK_PRIOR || key == VK_OEM_4)
         return candidates_expanded_ ||
                candidate_page_ > 0;
@@ -1729,7 +1729,7 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
         move_expanded_page(-1);
     } else if (!candidates_expanded_ &&
                (key == VK_NEXT || key == VK_OEM_6) &&
-               (candidate_request_pending_ || has_more_candidates_)) {
+               (candidate_page_navigation_pending() || has_more_candidates_)) {
         change_candidate_page(1);
     } else if (!candidates_expanded_ &&
                (key == VK_PRIOR || key == VK_OEM_4) && candidate_page_ > 0) {
@@ -3456,7 +3456,7 @@ bool TextService::render_candidate_window() {
             D2D1::RectF(control_x, content_top, control_x + kButtonWidthDip,
                         content_top + kCandidateItemHeightDip);
         draw_button(next_bounds, {HitKind::next_page, 0}, L"▶",
-                    candidate_request_pending_ || has_more_candidates_);
+                    candidate_page_navigation_pending() || has_more_candidates_);
         control_x += kButtonWidthDip + kControlGapDip;
     }
     const D2D1_RECT_F expand_bounds =
@@ -3907,9 +3907,9 @@ LRESULT CALLBACK TextService::scheme_keyboard_proc(int code, WPARAM message, LPA
     return CallNextHookEx(nullptr, code, message, data);
 }
 
-void TextService::queue_candidate_request() {
+void TextService::queue_candidate_request(const CandidateRequestReason reason) {
     if (plugin_scheme_selected()) { queue_plugin_compose(); return; }
-    schedule_candidate_request(true);
+    schedule_candidate_request(reason);
     if constexpr (!ZeroCandidate::kAutomaticGenerationPaused) zero_candidate_.observe();
 }
 
@@ -4040,6 +4040,8 @@ bool TextService::check_agent_window(const agent::Action action) {
     clear_deferred_candidate_selection();
     clear_deferred_punctuation();
     candidate_request_pending_ = false;
+    candidate_refinement_pending_ = false;
+    deferred_page_direction_ = 0;
     candidate_groups_.clear();
     candidate_page_ = 0;
     has_more_candidates_ = false;
@@ -4148,6 +4150,8 @@ void TextService::queue_agent_action(const agent::Action action,
         return;
     }
     ++context_generation_;
+    candidate_refinement_pending_ = false;
+    deferred_page_direction_ = 0;
     {
         std::lock_guard lock(request_mutex_);
         pending_request_ = PendingRequest{
@@ -4527,7 +4531,10 @@ bool TextService::shortcut_matches(const std::vector<std::string>& shortcuts,
     return std::find(shortcuts.begin(), shortcuts.end(), event) != shortcuts.end();
 }
 
-void TextService::schedule_candidate_request(const bool reset_retry) {
+void TextService::schedule_candidate_request(const CandidateRequestReason reason) {
+    candidate_refinement_pending_ = false;
+    const bool reset_retry = reason != CandidateRequestReason::retry;
+    if (reason == CandidateRequestReason::composition_edit) deferred_page_direction_ = 0;
     const bool agent_mode = is_agent_mode();
     const std::wstring request_input = agent_mode && !input_buffer_.empty()
         ? input_buffer_.substr(1) : input_buffer_;
@@ -4582,8 +4589,10 @@ void TextService::schedule_candidate_request(const bool reset_retry) {
             active_candidate_request_id_, context_generation_, candidate_page_, request_input,
             candidates_expanded_, correction_enabled_, previous_input,
             std::move(request_context)};
-        pending.defer_expensive_candidates = candidate_page_ == 0 &&
-                                              !candidates_expanded_;
+        // Navigation is a view of the current composition, not a new
+        // keystroke. Going back to page zero must not request a cold preview.
+        pending.defer_expensive_candidates = reason == CandidateRequestReason::composition_edit &&
+                                              candidate_page_ == 0 && !candidates_expanded_;
         pending.symbol_composition = symbol_composition_enabled();
         pending.input_scheme = shortcut_config_.input_scheme;
         if (pending.symbol_composition) {
@@ -5115,7 +5124,7 @@ void TextService::handle_candidate_result(CandidateResult* raw_result) {
     }
     if (result->request_failed && candidate_retry_count_ == 0) {
         ++candidate_retry_count_;
-        schedule_candidate_request(false);
+        schedule_candidate_request(CandidateRequestReason::retry);
         return;
     }
     if (result->preserve_paging && !result->segmented_input.empty() && pressed_target_)
@@ -5123,6 +5132,7 @@ void TextService::handle_candidate_result(CandidateResult* raw_result) {
     if (result->preserve_paging && result->segmented_input.empty() && result->candidates == candidates_ &&
         result->candidate_consumed == candidate_consumed_ && result->candidate_groups == candidate_groups_)
         return; // A no-op model result should not repaint the first frame.
+    if (!result->preserve_paging) candidate_refinement_pending_ = result->refinement_pending;
     // A deferred cold query is not a final empty result. Keep the previous
     // complete frame (and its geometry/backdrop) until this request has a
     // usable snapshot. Clearing it here produces a status-only frame between
@@ -5171,7 +5181,7 @@ void TextService::handle_candidate_result(CandidateResult* raw_result) {
             segmented_input_ = case_preserving_segmented_input(
                 input_buffer_, result->segmented_input);
     }
-    if (!result->preserve_paging && deferred_page_direction_ != 0) {
+    if (!result->preserve_paging && !candidate_refinement_pending_ && deferred_page_direction_ != 0) {
         const int movement = std::exchange(deferred_page_direction_, 0);
         if ((movement > 0 && has_more_candidates_) ||
             (movement < 0 && candidate_page_ > 0)) {
@@ -5180,7 +5190,7 @@ void TextService::handle_candidate_result(CandidateResult* raw_result) {
                 0, 100);
             candidate_page_ = static_cast<std::uint64_t>(target);
             has_more_candidates_ = false;
-            queue_candidate_request();
+            queue_candidate_request(CandidateRequestReason::page_navigation);
             return;
         }
     }
@@ -5577,9 +5587,12 @@ void TextService::change_candidate_page(const int direction) {
         queue_agent_action(agent::Action::page, {}, next);
         return;
     }
-    if (candidate_request_pending_) {
+    // A usable fast first page may still have a full refinement in flight.
+    // Let users select it, but do not cancel that work merely to browse its tail.
+    if (candidate_page_navigation_pending()) {
+        const auto minimum = -static_cast<int>(std::min<std::uint64_t>(candidate_page_, 100));
         deferred_page_direction_ = std::clamp(
-            deferred_page_direction_ + (direction > 0 ? 1 : -1), -100, 100);
+            deferred_page_direction_ + (direction > 0 ? 1 : -1), minimum, 100);
         return;
     }
     if (direction > 0) {
@@ -5593,7 +5606,7 @@ void TextService::change_candidate_page(const int direction) {
     candidates_expanded_ = false;
     hovered_target_.reset();
     pressed_target_.reset();
-    queue_candidate_request();
+    queue_candidate_request(CandidateRequestReason::page_navigation);
 }
 
 bool TextService::has_composition() const noexcept {
@@ -5989,7 +6002,8 @@ void TextService::set_candidates_expanded(const bool expanded) {
         if (plugin_input_descriptor_ && !plugin_input_committing_) queue_plugin_compose();
     } else {
         has_more_candidates_ = false;
-        queue_candidate_request();
+        deferred_page_direction_ = 0;
+        queue_candidate_request(CandidateRequestReason::page_navigation);
     }
 }
 
@@ -6512,6 +6526,7 @@ void TextService::clear_composition(bool keep_plugin_session) {
     candidate_page_ = 0;
     has_more_candidates_ = false;
     candidate_request_pending_ = false;
+    candidate_refinement_pending_ = false;
     deferred_page_direction_ = 0;
     candidate_request_failed_ = false;
     candidate_retry_count_ = 0;
@@ -6620,6 +6635,8 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
         candidate_page_ = 0;
         has_more_candidates_ = false;
         candidate_request_pending_ = false;
+        candidate_refinement_pending_ = false;
+        deferred_page_direction_ = 0;
         if (input_buffer_.empty()) candidates_expanded_ = false;
         hovered_target_.reset();
         pressed_target_.reset();
@@ -6746,6 +6763,8 @@ HRESULT TextService::stage_agent_candidate(ITfContext* context,
     candidate_page_ = 0;
     has_more_candidates_ = false;
     candidate_request_pending_ = false;
+    candidate_refinement_pending_ = false;
+    deferred_page_direction_ = 0;
     if (input_buffer_.size() == 1) candidates_expanded_ = false;
     hovered_target_.reset();
     pressed_target_.reset();

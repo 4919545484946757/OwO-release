@@ -63,6 +63,10 @@ std::string character(unsigned code) {
 bool same(const protocol::Message& left, const protocol::Message& right) {
     return left.candidates == right.candidates && left.candidate_consumed == right.candidate_consumed && left.candidate_groups == right.candidate_groups;
 }
+template <class T>
+bool is_prefix_of(const std::vector<T>& prefix, const std::vector<T>& values) {
+    return prefix.size() <= values.size() && std::equal(prefix.begin(), prefix.end(), values.begin());
+}
 }
 
 int main() {
@@ -136,6 +140,8 @@ int main() {
         {{"cuo"}, "错", 1000000}, {{"bie"}, "别", 1000000},
         {{"zi", "mu"}, "字母", 100000}, {{"zi"}, "字", 1000000}, {{"mu"}, "母", 1000000},
     });
+    for (unsigned index = 0; index < 14; ++index)
+        entries.push_back({{"jie", "guo"}, character(0x4e00 + index) + "过", 90 - index});
     for (unsigned index = 0; index < 16; ++index)
         entries.push_back({{"ru", "gu", "si"}, character(0x5100 + index) + "故事", 1000 - index});
     for (unsigned index = 0; index < 120; ++index) {
@@ -154,12 +160,15 @@ int main() {
     std::thread server([&] { static_cast<void>(ipc::run_core_server(pipe.c_str(), lexicon, nullptr, model_pipe.c_str(), &monitor)); });
     ipc::PersistentPipeClient client(pipe);
     bool ok = true; std::uint64_t id = 0;
-    const auto send = [&](protocol::Message request, bool correlated = false) {
-        request.request_id = correlated ? id : ++id; request.context_generation = 771;
+    const auto exchange = [&](const protocol::Message& request) {
         const auto reply = client.exchange(protocol::encode_message(request), 2s);
         const auto decoded = reply.status ? protocol::decode_message(reply.response) : protocol::DecodeResult{};
         if (!decoded.validation || decoded.message.type == protocol::MessageType::error_response) ok = false;
         return decoded.message;
+    };
+    const auto send = [&](protocol::Message request, bool correlated = false) {
+        request.request_id = correlated ? id : ++id; request.context_generation = 771;
+        return exchange(request);
     };
     const auto settle = [&](protocol::Message base) {
         if (!base.model_pending) return base;
@@ -343,6 +352,65 @@ int main() {
     expect("mingtianshangwushidianqian", "", "", "明天上午十点前");
     expect("qian", "fenge", "分隔", "前");
     expect("xiufuleisiwenti", "", "", "修复类似问题"); // An intact leading word keeps its lexical guard.
+    {
+        protocol::Message request;
+        request.type = protocol::MessageType::candidate_request;
+        request.text = "jieguo";
+        request.input = "shen'shou";
+        request.context = "伸手";
+        auto base = send(request);
+        const auto first = settle(base);
+        request.page = 1;
+        const auto second = send(request);
+        request.page = 0;
+        const auto revisited = send(request);
+        request.expanded = true;
+        const auto expanded = settle(send(request));
+        if (!base.model_pending || base.candidates.empty() || first.candidates.empty() ||
+            base.candidates.front() == first.candidates.front() || first.candidates.front() != "接过" ||
+            second.candidates.empty() || !same(first, revisited) || revisited.model_pending ||
+            !is_prefix_of(first.candidates, expanded.candidates) ||
+            !is_prefix_of(first.candidate_consumed, expanded.candidate_consumed) ||
+            !is_prefix_of(first.candidate_groups, expanded.candidate_groups)) {
+            std::cerr << "Contextually ranked page one changed across pagination/expansion.\n"
+                      << protocol::encode_message(base) << '\n' << protocol::encode_message(first) << '\n'
+                      << protocol::encode_message(revisited) << '\n';
+            ok = false;
+        }
+    }
+    {
+        protocol::Message initial;
+        initial.type = protocol::MessageType::candidate_request;
+        initial.text = "nihaoshijie";
+        initial.context = "evicted-model-prefix";
+        const auto calls = backend.other_calls.load();
+        const auto base = send(initial);
+        // Each different context gets its own LRU entry. Double initials do
+        // not schedule model work, so they leave the original future alive.
+        for (unsigned index = 0; index < 130; ++index) {
+            protocol::Message unrelated;
+            unrelated.type = protocol::MessageType::candidate_request;
+            unrelated.text = "zj";
+            unrelated.context = {char('a' + index / 26), char('a' + index % 26)};
+            static_cast<void>(send(unrelated));
+        }
+        protocol::Message update;
+        update.type = protocol::MessageType::candidate_update_request;
+        update.request_id = base.request_id;
+        update.context_generation = base.context_generation;
+        protocol::Message ranked;
+        for (unsigned attempt = 0; attempt < 12; ++attempt) {
+            ranked = exchange(update);
+            if (!ranked.model_pending) break;
+        }
+        if (!base.model_pending || base.candidates.empty() || backend.other_calls.load() != calls + 1 ||
+            ranked.model_pending || ranked.type != protocol::MessageType::candidate_update_response ||
+            !ranked.candidates.empty()) {
+            std::cerr << "Published a model reorder after its authoritative snapshot was evicted.\n"
+                      << protocol::encode_message(base) << '\n' << protocol::encode_message(ranked) << '\n';
+            ok = false;
+        }
+    }
     backend.syntax_trial = true;
     protocol::Message boundary_request;
     boundary_request.type = protocol::MessageType::candidate_request;

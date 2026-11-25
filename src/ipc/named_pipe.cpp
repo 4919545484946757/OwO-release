@@ -1901,15 +1901,16 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                 const auto key = model_key(decoded.message.request_id,
                                            decoded.message.context_generation);
                 const auto found = model_requests.find(key);
+                const auto cancellation = candidate_cancellation_event_name(
+                    decoded.message.request_id, decoded.message.context_generation);
+                const HANDLE event = found != model_requests.end()
+                    ? OpenEventW(SYNCHRONIZE, FALSE, cancellation.c_str()) : nullptr;
+                const auto cancelled = [&] {
+                    return (event && WaitForSingleObject(event, 0) == WAIT_OBJECT_0) ||
+                        (composition_cancel && WaitForSingleObject(composition_cancel, 0) == WAIT_OBJECT_0);
+                };
                 bool update_cancelled = false;
                 if (found != model_requests.end()) {
-                    const auto cancellation = candidate_cancellation_event_name(
-                        decoded.message.request_id, decoded.message.context_generation);
-                    const HANDLE event = OpenEventW(SYNCHRONIZE, FALSE, cancellation.c_str());
-                    const auto cancelled = [&] {
-                        return (event && WaitForSingleObject(event, 0) == WAIT_OBJECT_0) ||
-                            (composition_cancel && WaitForSingleObject(composition_cancel, 0) == WAIT_OBJECT_0);
-                    };
                     const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::milliseconds(std::min<std::uint32_t>(model_timeout, 60U));
                     // Keep the same total model budget, but never hold the
@@ -1922,7 +1923,6 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                         found->second.future.wait_for(std::min(deadline - wait_now,
                             std::chrono::steady_clock::duration(std::chrono::milliseconds(2))));
                     }
-                    if (event) CloseHandle(event);
                 }
                 if (update_cancelled) {
                     model_requests.erase(found);
@@ -2079,7 +2079,14 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                                 response.candidate_groups.resize(pending.visible_count);
                         }
                         }
-                        if ((!visible_only || stanza_reply_allowed) && candidate_cache.publish_model_prefix(pending.cache_key,
+                        // An update is a replacement for the shared composition
+                        // snapshot, not a separate overlay on the visible row.
+                        // If it cannot be published (expired/changed pool or a
+                        // rejected cross-page promotion), let TSF keep its base
+                        // result rather than showing an unreproducible order.
+                        const bool should_publish = !visible_only || stanza_reply_allowed;
+                        const bool superseded = cancelled();
+                        if (!superseded && should_publish && candidate_cache.publish_model_prefix(pending.cache_key,
                             response.candidates, response.candidate_consumed, response.candidate_groups, pending.visible_count,
                             pending.full_input_bytes, !visible_only && pending.abbreviation_recall,
                             !visible_only && pending.sentence_recall, !visible_only && pending.partitioned)) {
@@ -2106,9 +2113,15 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                                         response.candidate_groups.push_back(candidate_group(candidate, pending.full_input_bytes));
                                 }
                             }
+                        } else if (should_publish || superseded) {
+                            response.candidates.clear();
+                            response.candidate_consumed.clear();
+                            response.candidate_groups.clear();
+                            response.syllables.clear();
                         }
                     }
                 }
+                if (event) CloseHandle(event);
                 }
             } else if (decoded.message.type == protocol::MessageType::candidate_request) {
                 const auto request_started = std::chrono::steady_clock::now();

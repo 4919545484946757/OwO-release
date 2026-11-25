@@ -47,7 +47,7 @@ struct ExpandedCandidateTestAccess {
             }
         service->candidate_light_palette_ = false;
         service->candidates_expanded_ = false;
-        auto respond = [&](std::size_t count, std::size_t size = 7) {
+        auto respond = [&](std::size_t count, std::size_t size = 7, bool refinement_pending = false) {
             auto* result = new TextService::CandidateResult();
             result->request_id = service->active_candidate_request_id_;
             result->generation = service->context_generation_;
@@ -55,6 +55,7 @@ struct ExpandedCandidateTestAccess {
             result->expanded = service->candidates_expanded_;
             result->page_size = size;
             result->has_more = true;
+            result->refinement_pending = refinement_pending;
             for (std::size_t i = 0; i < count; ++i) {
                 result->candidates.push_back(L"fixture-" + std::to_wstring(i));
                 result->candidate_consumed.push_back(i % 5 + 1);
@@ -264,6 +265,49 @@ struct ExpandedCandidateTestAccess {
             service->expanded_pages_.selected != 0) return 62;
         service->clear_composition();
         if (service->candidates_expanded_ || service->expanded_pages_.selected || service->expanded_pages_.first_visible) return 13;
+        // A normal cold edit can preview early, but flipping the same
+        // composition must retain both ranking inputs and use a complete pool.
+        service->input_buffer_ = L"jieguo";
+        service->input_cursor_ = 6;
+        service->recent_language_context_ = L"他";
+        service->staged_candidates_.push_back({L"伸手", L"shenshou'"});
+        const auto request_matches = [&](std::uint64_t page, bool expanded, bool cold) {
+            const auto& request = service->pending_request_;
+            return request && request->input == L"jieguo" && request->page == page &&
+                request->expanded == expanded && request->defer_expensive_candidates == cold &&
+                request->feedback_input == L"shenshou" && request->language_context == L"他伸手";
+        };
+        service->queue_candidate_request();
+        if (!request_matches(0, false, true)) return 206;
+        const auto first_id = service->active_candidate_request_id_;
+        respond(7, 7, true);
+        if (service->candidate_request_pending_ || !service->candidate_refinement_pending_ ||
+            service->candidate_shortcut_index(1) != 1) return 207;
+        if (!press(VK_OEM_MINUS) || service->deferred_page_direction_ != 0) return 216;
+        if (!press(VK_OEM_PLUS) || service->candidate_page_ != 0 ||
+            service->active_candidate_request_id_ != first_id || service->deferred_page_direction_ != 1) return 208;
+        respond(7, 7, true);
+        if (service->active_candidate_request_id_ != first_id || service->deferred_page_direction_ != 1) return 209;
+        respond(7);
+        if (!request_matches(1, false, false) || !service->candidate_request_pending_ ||
+            service->candidate_refinement_pending_ || service->deferred_page_direction_ != 0) return 210;
+        respond(7);
+        if (!press(VK_OEM_MINUS) || !request_matches(0, false, false)) return 211;
+        respond(7);
+        service->invoke_hit_target({TextService::HitKind::toggle_expanded, 0});
+        if (!request_matches(0, true, false)) return 212;
+        respond(21);
+        service->invoke_hit_target({TextService::HitKind::toggle_expanded, 0});
+        if (!request_matches(0, false, false)) return 213;
+        respond(7);
+        service->queue_candidate_request();
+        respond(7, 7, true);
+        if (!press(VK_OEM_PLUS) || service->deferred_page_direction_ != 1) return 214;
+        service->invoke_hit_target({TextService::HitKind::toggle_expanded, 0});
+        if (!request_matches(0, true, false) || service->deferred_page_direction_ != 0) return 215;
+        respond(21);
+        service->clear_composition();
+        service->recent_language_context_.clear();
         service->shortcut_config_.text_navigation_shortcut_enabled = true; // old on-disk config
         service->shortcut_config_.text_navigation_shortcuts = {"Shift+Left"};
         service->shortcut_config_.pinyin_symbol_compatibility_enabled = true;

@@ -223,8 +223,12 @@ private:
     };
     [[nodiscard]] std::optional<PreviewContainerLayout> layout_following_previews(float width) const;
     void worker_loop(std::stop_token stop_token);
-    void queue_candidate_request();
-    void schedule_candidate_request(bool reset_retry);
+    enum class CandidateRequestReason { composition_edit, page_navigation, retry };
+    void queue_candidate_request(CandidateRequestReason reason = CandidateRequestReason::composition_edit);
+    void schedule_candidate_request(CandidateRequestReason reason);
+    [[nodiscard]] bool candidate_page_navigation_pending() const noexcept {
+        return candidate_request_pending_ || candidate_refinement_pending_;
+    }
     [[nodiscard]] bool is_agent_mode() const noexcept;
     bool check_agent_window(agent::Action action);
     void choose_agent_window_trust(bool accept);
@@ -546,6 +550,7 @@ private:
     std::uint64_t candidate_page_size_{7};
     bool has_more_candidates_{false};
     bool candidate_request_pending_{false};
+    bool candidate_refinement_pending_{false};
     int deferred_page_direction_{0};
     bool candidate_request_failed_{false};
     std::uint8_t candidate_retry_count_{0};
