@@ -69,7 +69,77 @@ struct ExpandedCandidateTestAccess {
         if (s->game_scene_active() || s->game_gesture_key_) return 15;
         return 0;
     }
+    static int game_key_pairing() {
+        auto* s = new TextService();
+        struct Release { TextService* s; ~Release() { s->Release(); } } lifetime{s};
+        s->shortcut_config_initialized_ = true;
+        s->next_shortcut_config_refresh_ = (std::numeric_limits<ULONGLONG>::max)();
+        s->shortcut_config_.input_scheme = "full_pinyin";
+        BYTE original[256]{}, keys[256]{};
+        if (!GetKeyboardState(original)) return 1;
+        struct Restore { BYTE* state; ~Restore() { SetKeyboardState(state); } } restore{original};
+        if (!SetKeyboardState(keys)) return 2;
+        const auto game = reinterpret_cast<HWND>(static_cast<UINT_PTR>(1));
+        s->set_game_foreground(game);
+        s->toggle_game_scene(game);
+        const auto event = [&](WPARAM vk, bool up, bool probe, bool expected, LPARAM flags = 0) {
+            BOOL eaten = !expected;
+            if (up) flags |= static_cast<LPARAM>(0xc0000000u);
+            const HRESULT hr = up
+                ? (probe ? s->OnTestKeyUp(nullptr, vk, flags, &eaten) : s->OnKeyUp(nullptr, vk, flags, &eaten))
+                : (probe ? s->OnTestKeyDown(nullptr, vk, flags, &eaten) : s->OnKeyDown(nullptr, vk, flags, &eaten));
+            return SUCCEEDED(hr) && (eaten != FALSE) == expected;
+        };
+        const auto release = [&](WPARAM vk, bool expected) {
+            return event(vk, true, true, expected) && event(vk, true, false, expected);
+        };
+        // TestKeyDown is just a probe; some applications choose not to call KeyDown.
+        if (!event('A', false, true, true) || !release('A', false) || !s->input_buffer_.empty()) return 3;
+        if (!event('A', false, false, true) || s->input_buffer_ != L"a" ||
+            !event('A', false, true, true, 1L << 30) ||
+            !event('A', false, false, true, 1L << 30) || s->input_buffer_ != L"aa") return 4;
+        // The up belongs to this press, not to the lifetime of the preedit.
+        s->clear_composition();
+        if (!event('A', true, true, true) || !release('A', true) || !release('A', false)) return 5;
+        if (!release('B', false) || !release(VK_CONTROL, false)) return 6;
+        keys[VK_CONTROL] = 0x80;
+        if (!SetKeyboardState(keys) || !event('C', false, true, false) ||
+            !event('C', false, false, false) || !release('C', false)) return 7;
+        keys[VK_CONTROL] = 0;
+        if (!SetKeyboardState(keys) || !release(VK_CONTROL, false)) return 8;
+        if (!event('W', false, true, false, 1L << 30) ||
+            !event('W', false, false, false, 1L << 30) || !release('W', false)) return 14;
+        for (const WPARAM key : {UINT(VK_SPACE), UINT('1')}) {
+            s->input_buffer_ = L"a";
+            s->candidate_request_pending_ = true;
+            if (!event(key, false, true, true) || !event(key, false, false, true)) return 15;
+            s->clear_composition();
+            if (!event(key, false, true, true, 1L << 30) ||
+                !event(key, false, false, true, 1L << 30) || !release(key, true) ||
+                !release(key, false) || s->has_composition()) return 16;
+        }
+        // Same foreground: finish an owned press across a scene switch. Never claim
+        // a fresh gameplay press just because this key was previously used to type.
+        if (!event('A', false, false, true)) return 9;
+        s->toggle_game_scene(game);
+        if (!s->game_operation() || !event('A', false, false, true, 1L << 30) ||
+            s->has_composition() || !release('A', true) ||
+            !event('A', false, false, false) || !release('A', false)) return 10;
+        s->toggle_game_scene(game);
+        if (!event('A', false, false, true)) return 11;
+        const auto next_game = reinterpret_cast<HWND>(static_cast<UINT_PTR>(2));
+        s->set_game_foreground(next_game);
+        s->toggle_game_scene(next_game);
+        if (!release('A', false) || !event('A', false, false, true)) return 12;
+        s->OnKillThreadFocus();
+        if (!release('A', false)) return 13;
+        return 0;
+    }
     static int run() {
+        if (const auto failure = game_key_pairing()) {
+            std::cerr << "game input key ownership case " << failure << '\n';
+            return 217;
+        }
         if (const auto failure = game_scene_routing()) {
             std::cerr << "game scene routing case " << failure << '\n';
             return 216;

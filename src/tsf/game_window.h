@@ -91,20 +91,49 @@ inline bool covers_current_monitor(HWND window) noexcept {
         {info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom});
 }
 
-inline game_window_policy::Identity identify(HWND window) noexcept {
+inline void fold_ascii(wchar_t* buffer, std::size_t n) noexcept {
+    for (std::size_t i = 0; i < n; ++i)
+        if (buffer[i] >= L'A' && buffer[i] <= L'Z') buffer[i] += L'a' - L'A';
+}
+
+inline bool minecraft_java_brand(HWND window) noexcept {
+    // Read USER's stored top-level caption prefix, not WM_GETTEXT or the JVM
+    // command line (which can carry auth tokens). No title or path is logged.
+    wchar_t prefix[game_window_policy::minecraft_name.size() + 2]{};
+    const int count = InternalGetWindowText(window, prefix, static_cast<int>(std::size(prefix)));
+    if (count > 0) {
+        fold_ascii(prefix, count);
+        if (game_window_policy::minecraft_caption_prefix({prefix, static_cast<std::size_t>(count)})) return true;
+    }
+    // Modded clients can replace the product name. A known graphics library
+    // already loaded from Minecraft's own native directories is useful extra
+    // evidence; such libraries from an ordinary JVM/temp directory are not.
+    for (const auto name : {L"lwjgl.dll", L"lwjgl64.dll", L"glfw.dll", L"SDL2.dll", L"SDL3.dll"}) {
+        HMODULE module{};
+        if (!GetModuleHandleExW(0, name, &module)) continue;
+        wchar_t path[1024]{};
+        const auto length = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
+        FreeLibrary(module);
+        if (length == 0 || length >= std::size(path)) continue;
+        fold_ascii(path, length);
+        if (game_window_policy::minecraft_native_location({path, length})) return true;
+    }
+    return false;
+}
+
+inline game_window_policy::Identity identify(HWND window, bool& retry) noexcept {
     wchar_t image[1024]{}, window_class[256]{};
     auto length = GetModuleFileNameW(nullptr, image, static_cast<DWORD>(std::size(image)));
     if (length == std::size(image)) length = 0; // Never classify a truncated path.
     auto cls = GetClassNameW(window, window_class, static_cast<int>(std::size(window_class)));
-    const auto lower = [](wchar_t* buffer, std::size_t n) {
-        for (std::size_t i = 0; i < n; ++i) {
-            if (buffer[i] >= L'A' && buffer[i] <= L'Z') buffer[i] += L'a' - L'A';
-        }
-    };
-    lower(image, length); lower(window_class, cls);
-    const auto id = game_window_policy::identify({image, length},
-        {window_class, static_cast<std::size_t>(cls)}, false);
+    fold_ascii(image, length); fold_ascii(window_class, cls);
+    const std::wstring_view exe{image, length}, cls_name{window_class, static_cast<std::size_t>(cls)};
+    const bool java_surface = game_window_policy::java_game_surface(exe, cls_name);
+    const bool minecraft_brand = java_surface && !game_window_policy::minecraft_java_runtime(exe) &&
+                                 minecraft_java_brand(window);
+    const auto id = game_window_policy::identify(exe, cls_name, false, minecraft_brand);
     if (id != game_window_policy::Identity::unknown) return id;
+    retry = java_surface; // A launcher splash and the branded game may share one HWND.
     // Only inspect our own already-loaded known engine modules, never load
     // anything into a game or enumerate/open other processes.
     if (GetModuleHandleW(L"UnityPlayer.dll") || GetModuleHandleW(L"CrySystem.dll") ||
@@ -118,7 +147,7 @@ class GameWindowDetector {
     using Identity = game_window_policy::Identity;
     using Display = game_window_policy::Display;
     HWND last_{}, game_{};
-    ULONGLONG checked_{};
+    ULONGLONG checked_{}, retry_identity_at_{};
     Identity identity_{Identity::unknown};
     Display display_{Display::unverified};
     bool classified_{}, was_exclusive_game_{};
@@ -144,8 +173,10 @@ public:
             was_exclusive_game_ = false;
             return nullptr;
         }
-        if (!classified_) {
-            identity_ = game_window_detail::identify(window);
+        if (!classified_ || (retry_identity_at_ && now >= retry_identity_at_)) {
+            bool retry = false;
+            identity_ = game_window_detail::identify(window, retry);
+            retry_identity_at_ = retry && identity_ == Identity::unknown ? now + 2000 : 0;
             classified_ = true;
         }
         if (identity_ == Identity::excluded) return nullptr;

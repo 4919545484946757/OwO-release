@@ -14,6 +14,12 @@ inline constexpr UINT overlay_show_flags(bool game) noexcept {
     return SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | (game ? SWP_NOZORDER : 0);
 }
 
+// Once, on the verified desktop, put only the newly shown HUD in front of
+// its possibly topmost game. Repainting a visible HUD never changes z-order.
+inline constexpr UINT scene_notice_show_flags(bool already_visible) noexcept {
+    return overlay_show_flags(already_visible);
+}
+
 // An owned popup follows its input host, but must never activate that host.
 inline void bind_candidate_owner(HWND candidate, HWND shadow, HWND host) noexcept {
     if (!host || host == candidate || host == shadow) return;

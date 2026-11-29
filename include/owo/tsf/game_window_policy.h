@@ -25,13 +25,40 @@ constexpr bool covers_monitor(Bounds client, Bounds monitor) noexcept {
 enum class Identity { excluded, unknown, game };
 enum class Display { unverified, desktop, direct3d_exclusive, presentation };
 
-// Inputs are ASCII-lowercased by the platform adapter. No window title, edit
-// context or keyboard data is used. Do not use generic D3D/OpenGL modules as
-// evidence: browsers, video players and editors load them too.
+constexpr std::wstring_view executable_name(std::wstring_view image) noexcept {
+    const auto slash = image.find_last_of(L"\\/");
+    return image.substr(slash == image.npos ? 0 : slash + 1);
+}
+
+constexpr bool java_game_surface(std::wstring_view image, std::wstring_view window_class) noexcept {
+    const auto name = executable_name(image);
+    return (name == L"javaw.exe" || name == L"java.exe") &&
+           (window_class == L"sdl_app" || window_class == L"glfw30" || window_class == L"lwjgl");
+}
+
+constexpr bool minecraft_java_runtime(std::wstring_view path) noexcept {
+    return path.find(L"\\.minecraft\\runtime\\") != path.npos ||
+           path.find(L"\\minecraft launcher\\runtime\\") != path.npos;
+}
+
+constexpr bool minecraft_native_location(std::wstring_view path) noexcept {
+    return path.find(L"\\.minecraft\\versions\\") != path.npos ||
+           path.find(L"\\.minecraft\\bin\\") != path.npos;
+}
+
+// Only a product-name prefix plus its boundary, never a full window caption.
+inline constexpr std::wstring_view minecraft_name = L"minecraft";
+constexpr bool minecraft_caption_prefix(std::wstring_view folded_prefix) noexcept {
+    if (!folded_prefix.starts_with(minecraft_name)) return false;
+    return folded_prefix.size() == minecraft_name.size() ||
+           std::wstring_view{L" *:-("}.find(folded_prefix[minecraft_name.size()]) != folded_prefix.npos;
+}
+
+// Inputs are ASCII-lowercased by the platform adapter. No edit context or
+// keyboard data is needed. Generic D3D/OpenGL/GLFW/SDL alone is not a game.
 constexpr Identity identify(std::wstring_view image, std::wstring_view window_class,
-                            bool game_runtime) noexcept {
-    const auto separator = image.find_last_of(L"\\/");
-    const auto name = image.substr(separator == image.npos ? 0 : separator + 1);
+                            bool game_runtime, bool minecraft_brand = false) noexcept {
+    const auto name = executable_name(image);
     for (const auto excluded : {
         L"explorer.exe", L"searchhost.exe", L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
         L"applicationframehost.exe", L"lockapp.exe", L"logonui.exe", L"systemsettings.exe",
@@ -48,6 +75,9 @@ constexpr Identity identify(std::wstring_view image, std::wstring_view window_cl
         if (window_class == excluded) return Identity::excluded;
     }
     if (window_class.starts_with(L"owo.")) return Identity::excluded;
+    if (name == L"minecraft.windows.exe" ||
+        (java_game_surface(image, window_class) && (minecraft_brand || minecraft_java_runtime(image))))
+        return Identity::game;
     for (const auto game : {L"unitywndclass", L"unrealwindow", L"valve001", L"godot", L"godot_engine",
                            L"cryengine", L"lwjgl", L"minecraft"}) {
         if (window_class == game) return Identity::game;

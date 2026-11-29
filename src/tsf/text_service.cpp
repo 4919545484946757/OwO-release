@@ -455,6 +455,12 @@ bool is_shift_key(const WPARAM key) noexcept {
     return key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
 }
 
+std::optional<std::size_t> game_press_slot(WPARAM key, LPARAM flags) noexcept {
+    if (!key || key > 0xff || is_control_key(key) || is_shift_key(key) || is_alt_key(key) ||
+        key == VK_LWIN || key == VK_RWIN || key == VK_PROCESSKEY || key == VK_PACKET) return {};
+    return static_cast<std::size_t>(key) + ((static_cast<ULONG_PTR>(flags) & (1UL << 24)) ? 256 : 0);
+}
+
 std::string primary_shortcut_name(const WPARAM key) {
     if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'))
         return std::string(1, static_cast<char>(key));
@@ -1225,6 +1231,7 @@ HRESULT TextService::OnUninitDocumentMgr(ITfDocumentMgr*) {
 HRESULT TextService::OnSetFocus(ITfDocumentMgr* document_manager,
                                 ITfDocumentMgr* previous_document_manager) {
     if (document_manager != previous_document_manager) {
+        game_owned_keys_.reset();
         cancel_scheme_picker();
         const bool agent_mode = is_agent_mode();
         if (agent_mode) cancel_agent_session();
@@ -1256,6 +1263,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* document_manager,
 }
 
 HRESULT TextService::OnPushContext(ITfContext*) {
+    game_owned_keys_.reset();
     if (context_verifier_) context_verifier_->invalidate();
     clear_candidate_undo();
     cancel_scheme_picker();
@@ -1269,6 +1277,7 @@ HRESULT TextService::OnPushContext(ITfContext*) {
 }
 
 HRESULT TextService::OnPopContext(ITfContext* context) {
+    game_owned_keys_.reset();
     if (context_verifier_) context_verifier_->invalidate();
     cancel_scheme_picker();
     const bool agent_mode = is_agent_mode();
@@ -1418,9 +1427,9 @@ void TextService::refresh_game_scene(bool force) {
     const bool blocked = game_overlays_blocked();
     if (same && blocked != game_overlay_was_blocked_) {
         if (blocked) { hide_game_scene_notice(); cancel_scheme_picker(); }
-        else if (GetTickCount64() < game_notice_until_) show_game_scene_notice(game_input_scene_, game);
         if (has_composition()) update_candidate_window();
     }
+    if (same && !blocked && !game_scene_notice_) show_game_scene_notice(game_input_scene_, game);
     game_overlay_was_blocked_ = blocked;
 }
 
@@ -1430,11 +1439,13 @@ void TextService::set_game_foreground(HWND game) {
     struct EndTransition { bool& flag; ~EndTransition() { flag = false; } } transition{game_scene_transition_};
     const bool leaving = game_scene_active();
     ++game_session_epoch_;
-    game_notice_until_ = game ? GetTickCount64() + 1800 : 0;
+    game_notice_lifetime_.clear();
+    if (game) game_notice_lifetime_.request(GetTickCount64());
     game_config_check_after_ = 0;
     game_foreground_ = nullptr;
     game_input_scene_ = false;
     game_gesture_key_ = 0;
+    game_owned_keys_.reset();
     language_space_key_suppressed_ = false;
     scheme_picker_escape_suppressed_ = false;
     alt_code_numpad_down_mask_ = 0;
@@ -1458,6 +1469,7 @@ void TextService::set_game_foreground(HWND game) {
         before_game_scheme_.clear();
     }
     if (game) {
+        activation_trace("GAME_SCENE_ENTER_OPERATION");
         before_game_scheme_ = shortcut_config_.input_scheme;
         before_game_last_composing_ = last_composing_scheme_;
         before_game_keyboard_closed_ = system_keyboard_closed_;
@@ -1480,7 +1492,8 @@ void TextService::toggle_game_scene(HWND expected) {
     scheme_picker_escape_suppressed_ = false;
     alt_code_numpad_down_mask_ = 0;
     game_input_scene_ = !game_input_scene_;
-    game_notice_until_ = GetTickCount64() + 1800;
+    activation_trace(game_input_scene_ ? "GAME_SCENE_SWITCH_INPUT" : "GAME_SCENE_SWITCH_OPERATION");
+    game_notice_lifetime_.request(GetTickCount64());
     sync_preserved_language_key();
     update_language_bar();
     if (game_input_scene_) queue_focused_edit_prefetch();
@@ -1489,6 +1502,9 @@ void TextService::toggle_game_scene(HWND expected) {
 
 std::optional<bool> TextService::route_game_key(WPARAM key, LPARAM flags, bool released, bool test_only) {
     if (!game_scene_active()) return {};
+    const auto slot = game_press_slot(key, flags);
+    if (!released && was_key_down(flags) && slot && game_owned_keys_.test(*slot) &&
+        (game_operation() || game_gesture_key_)) return true;
     if (game_gesture_key_) {
         if (key != game_gesture_key_) return false; // held gesture never cascades to an ordinary shortcut
         if (released && !test_only) game_gesture_key_ = 0;
@@ -1513,6 +1529,8 @@ std::optional<bool> TextService::route_game_key(WPARAM key, LPARAM flags, bool r
         return true;
     }
     if (game_operation()) return false;
+    // Do not turn a movement key held before entering chat into text mid-press.
+    if (!released && was_key_down(flags) && slot && !game_owned_keys_.test(*slot)) return false;
     return {};
 }
 
@@ -1538,10 +1556,30 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags
     *eaten = (plugin_scheme_selected() ? plugin_should_eat_key(context, key, flags)
                                      : should_eat_key(key)) ? TRUE : FALSE;
     if(*eaten && !plugin_scheme_selected() && context && !plugin_context_allowed(context,nullptr,true)) *eaten=FALSE;
+    // A repeat after an owned Space/number committed the last candidate still
+    // belongs to this press even though the preedit no longer claims new presses.
+    if (!*eaten && game_input_scene_ && was_key_down(flags)) {
+        const auto slot = game_press_slot(key, flags);
+        if (slot && game_owned_keys_.test(*slot)) *eaten = TRUE;
+    }
     return S_OK;
 }
 
-HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyDown", S_OK, context);
+HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) {
+    const auto slot = game_press_slot(key, flags);
+    const auto game = game_foreground_;
+    const auto epoch = game_session_epoch_;
+    if (slot && game && !was_key_down(flags)) game_owned_keys_.reset(*slot);
+    const auto hr = handle_key_down(context, key, flags, eaten);
+    if (game && game == game_foreground_ && epoch == game_session_epoch_ && slot &&
+        hr == S_OK && eaten && game_gesture_key_ != key) {
+        if (*eaten && game_input_scene_ && !was_key_down(flags)) game_owned_keys_.set(*slot);
+        if (was_key_down(flags) && game_owned_keys_.test(*slot)) *eaten = TRUE;
+    }
+    return hr;
+}
+
+HRESULT TextService::handle_key_down(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
     if (!game_operation()) refresh_shortcut_config();
     refresh_game_scene();
@@ -1916,6 +1954,8 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
 
 HRESULT TextService::OnTestKeyUp(ITfContext*, const WPARAM key, LPARAM flags, BOOL* eaten) {
     if (eaten == nullptr) return E_POINTER;
+    const auto slot = game_press_slot(key, flags);
+    if (game_scene_active() && slot && game_owned_keys_.test(*slot)) { *eaten = TRUE; return S_OK; }
     if (auto claim = route_game_key(key, flags, true, true)) { *eaten = *claim; return S_OK; }
     if (key == pinyin_cursor_hold_key()) cancel_pinyin_cursor_hold();
     *eaten = ((is_alt_key(key) && alt_code_preview_active_) ||
@@ -1925,10 +1965,13 @@ HRESULT TextService::OnTestKeyUp(ITfContext*, const WPARAM key, LPARAM flags, BO
 
 HRESULT TextService::OnKeyUp(ITfContext* context, const WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyUp", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
-    if (auto claim = route_game_key(key, flags, true, false)) { *eaten = *claim; return S_OK; }
+    const auto slot = game_press_slot(key, flags);
+    const bool owned = game_scene_active() && slot && game_owned_keys_.test(*slot);
+    if (owned) game_owned_keys_.reset(*slot);
+    if (auto claim = route_game_key(key, flags, true, false); claim && !owned) { *eaten = *claim; return S_OK; }
     if (key == pinyin_cursor_hold_key()) cancel_pinyin_cursor_hold();
     if (key == VK_SPACE) {
-        *eaten = scheme_picker_.space_latched() ? TRUE : FALSE;
+        *eaten = (owned || scheme_picker_.space_latched()) ? TRUE : FALSE;
         scheme_picker_.release_space();
         return S_OK;
     }
@@ -1938,7 +1981,7 @@ HRESULT TextService::OnKeyUp(ITfContext* context, const WPARAM key, LPARAM flags
         return S_OK;
     }
     if (!is_alt_key(key) || !alt_code_preview_active_) {
-        *eaten = FALSE;
+        *eaten = owned ? TRUE : FALSE;
         return S_OK;
     }
     *eaten = TRUE;
@@ -2033,6 +2076,7 @@ void TextService::destroy_windows() noexcept {
     focused_edit_prefetch_queued_ = false;
     cancel_pinyin_cursor_hold();
     cancel_scheme_picker();
+    game_notice_lifetime_.clear();
     hide_game_scene_notice();
     if (scheme_picker_window_) DestroyWindow(std::exchange(scheme_picker_window_, nullptr));
     discard_rendering();
@@ -3815,7 +3859,14 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
             EndPaint(window, &paint);
             return 0;
         }
-        if ((message == WM_TIMER && wparam == kGameSceneNoticeTimer) || message == WM_DISPLAYCHANGE) {
+        if (message == WM_TIMER && wparam == kGameSceneNoticeTimer) {
+            if (service->game_notice_lifetime_.expired(GetTickCount64())) {
+                service->game_notice_lifetime_.clear();
+                service->hide_game_scene_notice();
+            }
+            return 0;
+        }
+        if (message == WM_DISPLAYCHANGE) {
             service->hide_game_scene_notice();
             return 0;
         }
@@ -3988,12 +4039,55 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
+bool TextService::dispatch_game_queue_key(WPARAM key, LPARAM flags) {
+    // SDL-style loops can handle a WM_KEYDOWN as a gameplay event before
+    // forwarding it for text translation. Offer it to the foreground TIP at
+    // removal time, on this thread only. Never synthesize or replay input.
+    const auto game = game_foreground_;
+    if (!game || !game_input_scene_ || game_dispatch_in_progress_ || !thread_manager_ ||
+        !has_scheme_keyboard_focus(game) || GetForegroundWindow() != game ||
+        key_down(VK_LWIN) || key_down(VK_RWIN) || !game_press_slot(key, flags) ||
+        (!plugin_scheme_selected() && !should_eat_key(key))) return false;
+    auto focused = GetFocus();
+    if (!focused || GetAncestor(focused, GA_ROOT) != game) return false;
+    const auto epoch = game_session_epoch_;
+    game_dispatch_in_progress_ = true;
+    struct Restore { bool& busy; ~Restore() { busy = false; } } restore{game_dispatch_in_progress_};
+    Microsoft::WRL::ComPtr<ITfKeystrokeMgr> keys;
+    Microsoft::WRL::ComPtr<ITfDocumentMgr> doc;
+    Microsoft::WRL::ComPtr<ITfContext> context;
+    CLSID tip{};
+    if (FAILED(thread_manager_->QueryInterface(IID_PPV_ARGS(&keys))) ||
+        keys->GetForeground(&tip) != S_OK || !IsEqualCLSID(tip, kTextServiceClsid) ||
+        !thread_manager_ || FAILED(thread_manager_->GetFocus(&doc)) || !doc ||
+        FAILED(doc->GetTop(&context)) || !context) return false;
+    BOOL eaten = FALSE;
+    if (keys->TestKeyDown(key, flags, &eaten) != S_OK || !eaten ||
+        game_session_epoch_ != epoch || !game_input_scene_ || GetForegroundWindow() != game ||
+        GetFocus() != focused || !plugin_context_is_current(context.Get())) return false;
+    return keys->KeyDown(key, flags, &eaten) == S_OK && eaten;
+}
+
 LRESULT CALLBACK TextService::keyboard_hook_proc(const int code, const WPARAM key,
                                                   const LPARAM flags) {
     auto* service = keyboard_hook_service;
     if (code >= 0 && service && service->game_scene_active()) {
         if (GetForegroundWindow() != service->game_foreground_) return CallNextHookEx(nullptr, code, key, flags);
         const bool released = (static_cast<ULONG_PTR>(flags) & (1ULL << 31)) != 0;
+        const auto slot = game_press_slot(key, flags);
+        const bool owned = slot && service->game_owned_keys_.test(*slot);
+        // Some loops have already delivered the initial down through TSF but
+        // still fetch the original message. Do not type it a second time.
+        if (owned && !released && !was_key_down(flags)) return 1;
+        if (owned && released) {
+            if (code == HC_ACTION) {
+                BOOL eaten{};
+                service->OnKeyUp(nullptr, key, flags, &eaten); // includes cursor/picker release cleanup
+            }
+            return 1;
+        }
+        if (owned && was_key_down(flags) && (service->game_operation() || service->game_gesture_key_))
+            return 1; // a held text key is not another scene gesture
         // This is the host's existing thread hook, not a global game hook.
         // A PeekMessage(PM_NOREMOVE) is not a second physical press.
         if (const auto claim = service->route_game_key(key, flags, released, true)) {
@@ -4009,6 +4103,7 @@ LRESULT CALLBACK TextService::keyboard_hook_proc(const int code, const WPARAM ke
             }
             return 1;
         }
+        if (code != HC_ACTION) return CallNextHookEx(nullptr, code, key, flags);
     }
     if (code >= 0 && service != nullptr) {
         const auto bits = static_cast<ULONG_PTR>(flags);
@@ -4084,8 +4179,15 @@ LRESULT CALLBACK TextService::keyboard_hook_proc(const int code, const WPARAM ke
             return 1; // cancel the picker, not the underlying composition
         }
     }
-    return CallNextHookEx(service == nullptr ? nullptr : service->keyboard_hook_,
-                          code, key, flags);
+    if (code == HC_ACTION && service && service->game_input_scene_ &&
+        !(static_cast<ULONG_PTR>(flags) & (1ULL << 31))) {
+        Microsoft::WRL::ComPtr<ITfKeyEventSink> lifetime(service);
+        if (service->dispatch_game_queue_key(key, flags)) return 1;
+        const auto slot = game_press_slot(key, flags);
+        if (was_key_down(flags) && slot && service->game_owned_keys_.test(*slot) &&
+            service->game_foreground_ == GetForegroundWindow()) return 1;
+    }
+    return CallNextHookEx(nullptr, code, key, flags);
 }
 
 bool TextService::has_scheme_keyboard_focus(HWND foreground) const noexcept {
@@ -7203,6 +7305,7 @@ HRESULT TextService::tap_scheme_picker(ITfContext* context, HWND observed_foregr
     if (!foreground || (observed_foreground && observed_foreground != foreground)) {
         activation_trace("SCHEME_PICKER_FOREGROUND_CHANGED", S_FALSE); return S_OK;
     }
+    game_notice_lifetime_.clear(); // A later HUD retry must not dismiss an intentional scheme picker.
     hide_game_scene_notice();
     if (scheme_picker_.showing()) {
         if (foreground != scheme_picker_foreground_ ||
@@ -7340,23 +7443,28 @@ void TextService::poll_scheme_picker() {
 }
 
 void TextService::show_game_scene_notice(bool input, HWND game) {
-    hide_game_scene_notice();
-    if (!message_window_ || !game || GetForegroundWindow() != game || game_overlays_blocked()) return;
-    cancel_scheme_picker();
+    if (!message_window_ || !game || !game_notice_lifetime_.try_show(GetTickCount64(),
+        !game_overlays_blocked() && GetForegroundWindow() == game)) return;
+    if (game_scene_notice_host_ != game) hide_game_scene_notice();
     game_scene_notice_input_ = input;
-    game_scene_notice_host_ = game;
-    const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(message_window_, GWLP_HINSTANCE));
-    // LAYERED + TRANSPARENT passes mouse input even across UI threads; no
-    // taskbar activation, popup menu, foreground switch, or synthetic clicks.
-    // A separate HWND prevents the notice from inheriting picker's click/hold logic.
-    game_scene_notice_ = CreateWindowExW(game_notice_style, kSchemePickerClass, L"OwO 游戏场景",
-        WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, this);
-    if (!game_scene_notice_) return;
-    const DWORD rounded = 2;
-    (void)DwmSetWindowAttribute(game_scene_notice_, 33, &rounded, sizeof rounded);
-    if (!SetLayeredWindowAttributes(game_scene_notice_, 0, 255, LWA_ALPHA) ||
-        !SetTimer(game_scene_notice_, kGameSceneNoticeTimer, 1250, nullptr) ||
-        !position_scheme_picker(true)) hide_game_scene_notice();
+    if (!game_scene_notice_) {
+        cancel_scheme_picker();
+        game_scene_notice_host_ = game;
+        const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(message_window_, GWLP_HINSTANCE));
+        // A separate click-through HWND never takes foreground, focus or capture.
+        game_scene_notice_ = CreateWindowExW(game_notice_style, kSchemePickerClass, L"OwO 游戏场景",
+            WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, this);
+        if (!game_scene_notice_) return;
+        const DWORD rounded = 2;
+        (void)DwmSetWindowAttribute(game_scene_notice_, 33, &rounded, sizeof rounded);
+        if (!SetLayeredWindowAttributes(game_scene_notice_, 0, 255, LWA_ALPHA)) {
+            hide_game_scene_notice();
+            return;
+        }
+    }
+    if (!position_scheme_picker(true)) { hide_game_scene_notice(); return; }
+    const auto remaining = game_notice_lifetime_.displayed(GetTickCount64());
+    if (!remaining || !SetTimer(game_scene_notice_, kGameSceneNoticeTimer, remaining, nullptr)) hide_game_scene_notice();
 }
 
 void TextService::hide_game_scene_notice() noexcept {
@@ -7391,7 +7499,7 @@ bool TextService::position_scheme_picker(bool scene_notice) {
     scheme_picker_header_ = dip(38);
     scheme_picker_row_ = dip(38);
     scheme_picker_padding_ = dip(8);
-    scheme_picker_visible_ = scene_notice ? 1 : std::min(static_cast<int>(scheme_picker_choices_.size()),
+    scheme_picker_visible_ = scene_notice ? static_cast<int>(game_scene_rows.size()) : std::min(static_cast<int>(scheme_picker_choices_.size()),
         std::clamp((static_cast<int>(work.bottom - work.top) - scheme_picker_header_ - 3 * gap) / scheme_picker_row_, 1, 9));
     const auto selected = scene_notice ? 0 : *scheme_picker_.selection();
     if (selected < scheme_picker_first_) scheme_picker_first_ = selected;
@@ -7414,8 +7522,10 @@ bool TextService::position_scheme_picker(bool scene_notice) {
     }
     x = std::clamp(x, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - width));
     y = std::clamp(y, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));
+    const auto flags = scene_notice ? scene_notice_show_flags(IsWindowVisible(window) != FALSE)
+                                    : overlay_show_flags(game_scene_active());
     if (GetForegroundWindow() != foreground ||
-        !SetWindowPos(window, HWND_TOPMOST, x, y, width, height, overlay_show_flags(game_scene_active())))
+        !SetWindowPos(window, HWND_TOPMOST, x, y, width, height, flags))
         return false;
     InvalidateRect(window, nullptr, FALSE);
     // Paint before queued modifier release can close a quick tap's popup.
@@ -7456,12 +7566,15 @@ void TextService::draw_scheme_picker(HDC target, bool scene_notice) const {
     draw(scene_notice ? L"游戏场景" : L"切换输入方案",
          {2 * pad, 0, bounds.right - pad, scheme_picker_header_}, DT_END_ELLIPSIS);
     if (scene_notice) {
-        const auto y = scheme_picker_header_;
-        fill({pad, y, bounds.right - pad, y + scheme_picker_row_ - 1}, highlight);
-        SetTextColor(dc, high ? GetSysColor(COLOR_HIGHLIGHTTEXT) : foreground);
-        draw(game_scene_notice_input_ ? L"游戏输入 · 输入法已启用" : L"游戏操作 · 纯净键盘",
-             {2 * pad, y, bounds.right - 5 * pad, y + scheme_picker_row_}, DT_END_ELLIPSIS);
-        draw(L"✓", {bounds.right - 5 * pad, y, bounds.right - 2 * pad, y + scheme_picker_row_}, DT_RIGHT);
+        auto y = scheme_picker_header_;
+        for (const auto& row : game_scene_rows) {
+            const bool active = row.input == game_scene_notice_input_;
+            if (active) fill({pad, y, bounds.right - pad, y + scheme_picker_row_ - 1}, highlight);
+            SetTextColor(dc, high && active ? GetSysColor(COLOR_HIGHLIGHTTEXT) : foreground);
+            draw(row.label, {2 * pad, y, bounds.right - 5 * pad, y + scheme_picker_row_}, DT_END_ELLIPSIS);
+            if (active) draw(L"✓", {bounds.right - 5 * pad, y, bounds.right - 2 * pad, y + scheme_picker_row_}, DT_RIGHT);
+            y += scheme_picker_row_;
+        }
     }
     for (int row = 0; !scene_notice && row < scheme_picker_visible_; ++row) {
         const auto index = scheme_picker_first_ + row;

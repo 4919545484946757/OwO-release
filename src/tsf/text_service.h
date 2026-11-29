@@ -7,6 +7,7 @@
 #include "owo/plugin/unicode_palette.h"
 #include "owo/plugin/input_scheme_icon.h"
 #include "owo/tsf/input_scheme_picker.h"
+#include "owo/tsf/game_scene_notice.h"
 #include "owo/tsf/input_method_session.h"
 #include "owo/tsf/composition_learning.h"
 #include "owo/tsf/expanded_candidate_pages.h"
@@ -24,6 +25,7 @@
 #include <msctf.h>
 
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -199,10 +201,16 @@ private:
     bool game_input_scene_{};
     bool game_keyboard_focus_{true};
     WPARAM game_gesture_key_{};
+    // Paired queue events for keys actually consumed here, never a key history.
+    // The extended flag distinguishes e.g. keypad Enter from main Enter.
+    std::bitset<512> game_owned_keys_;
+    bool game_dispatch_in_progress_{};
+    bool dispatch_game_queue_key(WPARAM key, LPARAM flags);
+    HRESULT handle_key_down(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten);
     bool game_scene_transition_{};
     UINT_PTR game_session_epoch_{};
     bool game_probe_running_{}, game_overlay_was_blocked_{};
-    ULONGLONG game_notice_until_{};
+    GameSceneNoticeLifetime game_notice_lifetime_;
     std::filesystem::path game_config_file_;
     ULONGLONG game_config_check_after_{};
     FILETIME game_config_write_time_{};

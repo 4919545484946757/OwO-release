@@ -1,9 +1,28 @@
 #include "owo/tsf/candidate_window_order.h"
 #include "owo/tsf/candidate_placement.h"
+#include "owo/tsf/game_scene_notice.h"
 #include <iostream>
 
 int main() {
     using namespace owo::tsf;
+    static_assert(game_scene_rows.size() == 2 && !game_scene_rows[0].input && game_scene_rows[1].input);
+    static_assert((scene_notice_show_flags(false) & (SWP_NOACTIVATE | SWP_NOOWNERZORDER)) ==
+                  (SWP_NOACTIVATE | SWP_NOOWNERZORDER));
+    GameSceneNoticeLifetime lifetime;
+    lifetime.request(100);
+    // A busy Shell probe cannot dismiss the gesture. Start the visible
+    // timeout only after a successful show, and do not resurrect a stale HUD.
+    if (lifetime.try_show(200, false) || !lifetime.try_show(2900, true) ||
+        lifetime.try_show(2901, true) || !lifetime.try_show(3300, true) ||
+        lifetime.displayed(3400) != 2000 || lifetime.expired(5399) ||
+        !lifetime.try_show(4100, true) || lifetime.displayed(4100) != 1300 ||
+        !lifetime.expired(5400) || lifetime.try_show(5400, true)) return 4;
+    lifetime.request(5500);
+    if (lifetime.expired(5500) || !lifetime.try_show(5500, true)) return 5;
+    lifetime.clear();
+    if (lifetime.try_show(6000, true)) return 6;
+    lifetime.request(7000);
+    if (lifetime.try_show(12000, true)) return 7;
     const RECT work{-1920, 0, 0, 1040}; // left monitor, 40 px taskbar excluded
     const SIZE size{480, 160};
     const auto point = [&](std::string_view corner) {
@@ -80,15 +99,17 @@ int main() {
         constexpr DWORD passive = WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
         const bool passive_style = (GetWindowLongPtrW(notice, GWL_EXSTYLE) & passive) == passive;
         const bool alpha = SetLayeredWindowAttributes(notice, 0, 255, LWA_ALPHA) != FALSE;
-        SetWindowPos(notice, HWND_TOPMOST, -30000, -30000, 1, 1, overlay_show_flags(true));
+        const bool first_show = SetWindowPos(notice, HWND_TOPMOST, -30000, -30000, 1, 1,
+            scene_notice_show_flags(false)) && !candidate_needs_raise(notice, host);
         SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         const HWND capture = GetCapture();
         const bool previous_order = candidate_needs_raise(notice, host);
-        const bool redraw = SetWindowPos(notice, HWND_TOPMOST, -30000, -30000, 1, 1, overlay_show_flags(true)) != FALSE;
+        const bool redraw = SetWindowPos(notice, HWND_TOPMOST, -30000, -30000, 1, 1,
+            scene_notice_show_flags(true)) != FALSE;
         const bool order = candidate_needs_raise(notice, host) == previous_order;
-        if (!passive_style || !alpha || !redraw || !order || GetCapture() != capture) {
+        if (!passive_style || !alpha || !first_show || !redraw || !order || GetCapture() != capture) {
             std::cerr << "Game HUD: passive=" << passive_style << " layered=" << alpha
-                      << " redraw=" << redraw << " unchanged order=" << order << '\n';
+                      << " first show=" << first_show << " redraw=" << redraw << " unchanged order=" << order << '\n';
             passed = false;
         }
         passed = GetForegroundWindow() == foreground && passed;
