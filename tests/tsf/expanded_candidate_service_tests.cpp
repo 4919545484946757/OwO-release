@@ -5,10 +5,69 @@
 #include <limits>
 #include "inline_preedit_fixture.h"
 #include "numeric_caret_context.h"
+#include "test_text_store.h"
 
 namespace owo::tsf {
 // 不激活 TSF/工作线程：验证真实按键、异步响应及离屏窗口的像素边界。
 struct ExpandedCandidateTestAccess {
+    // Exercise a real Windows TSF context/range and read/write edit cookies.
+    // No game, other TIP, worker, foreground change, or application text needed.
+    static int game_chat_store() {
+        using Microsoft::WRL::ComPtr;
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+        struct ComScope { ~ComScope() { CoUninitialize(); } } apartment;
+        WNDCLASSW cls{};
+        cls.hInstance = GetModuleHandleW(nullptr); cls.lpfnWndProc = DefWindowProcW;
+        cls.lpszClassName = L"OwO.Test.GameSurface";
+        if (!RegisterClassW(&cls)) return 2;
+        const auto window = CreateWindowExW(WS_EX_NOACTIVATE, cls.lpszClassName, L"", WS_POPUP,
+            0, 0, 10, 10, nullptr, nullptr, cls.hInstance, nullptr);
+        struct Host { HWND window; WNDCLASSW& cls; ~Host() {
+            test_edit_focus = test_edit_foreground = nullptr;
+            if (window) DestroyWindow(window);
+            UnregisterClassW(cls.lpszClassName, cls.hInstance);
+        } } host{window, cls};
+        if (!window) return 3;
+        test_edit_focus = test_edit_foreground = window;
+        ComPtr<TestTextStore> store; store.Attach(new TestTextStore);
+        store->empty_input_scope = true; store->window = window;
+        ComPtr<ITfThreadMgrEx> mgr; TfClientId client{}; TfEditCookie cookie{};
+        ComPtr<ITfDocumentMgr> doc; ComPtr<ITfContext> context;
+        if (FAILED(CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mgr))) ||
+            FAILED(mgr->ActivateEx(&client, TF_TMAE_NOACTIVATETIP | TF_TMAE_NOACTIVATEKEYBOARDLAYOUT))) return 4;
+        struct Activated { ITfThreadMgrEx* mgr; ~Activated() { mgr->SetFocus(nullptr); mgr->Deactivate(); } } active{mgr.Get()};
+        if (FAILED(mgr->CreateDocumentMgr(&doc)) ||
+            FAILED(doc->CreateContext(client, 0, static_cast<ITextStoreACP*>(store.Get()), &context, &cookie)) ||
+            FAILED(doc->Push(context.Get())) || FAILED(mgr->SetFocus(doc.Get()))) return 5;
+        struct Pushed { ITfDocumentMgr* doc; ~Pushed() { doc->Pop(TF_POPF_ALL); } } pushed{doc.Get()};
+        auto* s = new TextService();
+        struct Release { TextService* s; ~Release() { s->Release(); } } service{s};
+        s->thread_manager_ = mgr.Get(); mgr->AddRef(); s->client_id_ = client;
+        s->shortcut_config_initialized_ = true;
+        s->next_shortcut_config_refresh_ = (std::numeric_limits<ULONGLONG>::max)();
+        s->shortcut_config_.input_scheme = "full_pinyin";
+        s->shortcut_config_.candidate_immediate_commit_enabled = true;
+        s->game_foreground_ = s->test_game_typing_surface_ = window;
+        s->game_input_scene_ = true;
+        const auto press = [&](WPARAM key) {
+            BOOL eaten{};
+            return s->OnTestKeyDown(context.Get(), key, 0, &eaten) == S_OK && eaten &&
+                s->OnKeyDown(context.Get(), key, 0, &eaten) == S_OK && eaten &&
+                s->OnTestKeyUp(context.Get(), key, 0, &eaten) == S_OK && eaten &&
+                s->OnKeyUp(context.Get(), key, 0, &eaten) == S_OK && eaten;
+        };
+        if (!press('N') || !press('I') || s->input_buffer_ != L"ni" ||
+            !s->game_typing_only_ || store->writes || !s->candidate_request_pending_) return 6;
+        // Finish the local backend's candidate page without requiring a real Core process.
+        s->candidates_ = {L"你"}; s->candidate_consumed_ = {2}; s->candidate_request_pending_ = false;
+        if (!press(VK_SPACE) || store->text != L"你" || store->writes != 1 || s->has_composition() ||
+            !s->feedback_requests_.empty() || !s->recent_language_context_.empty()) return 7;
+        // Writability is rechecked for the next press, even in the same scene.
+        store->read_only = true;
+        BOOL eaten = TRUE;
+        if (s->OnTestKeyDown(context.Get(), 'N', 0, &eaten) != S_OK || eaten || store->writes != 1) return 8;
+        return 0;
+    }
     static int game_scene_routing() {
         auto* s = new TextService();
         struct Release { TextService* s; ~Release() { s->Release(); } } lifetime{s};
@@ -136,6 +195,10 @@ struct ExpandedCandidateTestAccess {
         return 0;
     }
     static int run() {
+        if (const auto failure = game_chat_store()) {
+            std::cerr << "scope-less game text store case " << failure << '\n';
+            return 218;
+        }
         if (const auto failure = game_key_pairing()) {
             std::cerr << "game input key ownership case " << failure << '\n';
             return 217;

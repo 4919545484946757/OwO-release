@@ -30,6 +30,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -199,6 +200,13 @@ private:
     GameWindowDetector game_detector_;
     HWND game_foreground_{};
     bool game_input_scene_{};
+    bool game_typing_only_{}; // sticky privacy boundary for this chat scene
+    unsigned game_chat_reported_{}; // one metadata-only marker per missing prerequisite/scene
+#ifdef OWO_TSF_TEST_ACCESS
+    HWND test_game_typing_surface_{};
+#endif
+    [[nodiscard]] HWND game_typing_surface() const noexcept;
+    std::function<HWND()> game_write_check(ITfContext* context);
     bool game_keyboard_focus_{true};
     WPARAM game_gesture_key_{};
     // Paired queue events for keys actually consumed here, never a key history.

@@ -8,12 +8,20 @@ namespace owo::tsf {
 #ifdef OWO_TSF_TEST_ACCESS
 // In-process TSF fixtures must not steal the user's desktop foreground.
 inline thread_local HWND test_edit_foreground{};
+inline thread_local HWND test_edit_focus{};
 #endif
 [[nodiscard]] inline HWND edit_foreground_window() noexcept {
 #ifdef OWO_TSF_TEST_ACCESS
     if (test_edit_foreground) return test_edit_foreground;
 #endif
     return GetForegroundWindow();
+}
+[[nodiscard]] inline HWND edit_thread_focus_window() noexcept {
+#ifdef OWO_TSF_TEST_ACCESS
+    if (test_edit_focus) return test_edit_focus;
+#endif
+    GUITHREADINFO info{sizeof(info)};
+    return GetGUIThreadInfo(GetCurrentThreadId(), &info) ? info.hwndFocus : nullptr;
 }
 [[nodiscard]] inline bool native_scope_fallback_allowed(HRESULT result, VARTYPE type) noexcept {
     return type==VT_EMPTY && (result==S_OK || result==E_FAIL || result==E_NOTIMPL);
@@ -40,6 +48,9 @@ struct InputContextResolution {
     DWORD process{}, thread{};
     bool range_known{}, native_scope{};
     bool ordinary_input{};
+    // User-selected game chat with a proven insertable caret, not permission
+    // to read surrounding text, run external providers or perform advanced edits.
+    bool game_typing_only{};
     bool pending_verification{};
     HRESULT scope_result{E_PENDING};
 };
@@ -54,13 +65,25 @@ struct EditWindowIdentity {
 // User trust is not evidence of writability and cannot override an explicit restriction.
 [[nodiscard]] inline bool advanced_edit_allowed(const InputContextResolution& r,
                                                  const EditWindowIdentity& trusted = {}) noexcept {
+    if (r.game_typing_only) return false;
     return r.safety == InputMethodContextSafety::allowed ||
         (r.safety == InputMethodContextSafety::unknown && r.ordinary_input && trusted.focus &&
          trusted == edit_window_identity(r));
 }
 // Returned handles/identity describe this edit session only; re-resolve before
 // writing. No range COM pointer or application text escapes the read lock.
-[[nodiscard]] InputContextResolution resolve_input_context(ITfContext*, TfEditCookie);
+[[nodiscard]] InputContextResolution resolve_input_context(ITfContext*, TfEditCookie,
+                                                           HWND game_typing_surface = nullptr);
+// Gate for the non-mutating insert query, not permission by itself. The
+// caller must still verify current native focus/ownership and the actual TSF caret.
+[[nodiscard]] inline bool may_probe_game_caret(const InputMethodContextFacts& f, HWND surface,
+                                               HWND foreground, const InputContextResolution& r,
+                                               bool explicitly_empty_scope, bool restricted) noexcept {
+    return surface && surface == foreground && surface == r.focus && surface == r.view &&
+        r.range_known && explicitly_empty_scope && !restricted && !f.scope_known &&
+        f.status_known && f.compartments_known && !f.sensitive_scope && !f.read_only &&
+        !f.disabled && !f.empty_context && !f.loading;
+}
 // Independent OS evidence for native Edit/RichEdit hosts that do not expose InputScope.
 [[nodiscard]] InputMethodContextSafety inspect_native_edit_scope(HWND context_view, HWND focused_window);
 

@@ -42,7 +42,7 @@ public:
     DWORD deferred_lock{};
     DWORD last_lock_flags{};
     unsigned writes{}, locks{}, reads{};
-    bool hide_input_scope{};
+    bool hide_input_scope{}, empty_input_scope{};
     InputScope input_scope{IS_DEFAULT};
     bool read_only{};
     HWND window{};
@@ -156,7 +156,9 @@ public:
     HRESULT STDMETHODCALLTYPE RetrieveRequestedAttrs(ULONG count, TS_ATTRVAL* attrs, ULONG* got) override {
         *got = 0; if (!count || !scope_requested_) return S_OK;
         attrs[0] = {}; attrs[0].idAttr = kTestInputScopeProperty;
-        attrs[0].varValue.vt = VT_UNKNOWN; attrs[0].varValue.punkVal = new TestInputScope(input_scope);
+        if (!empty_input_scope) {
+            attrs[0].varValue.vt = VT_UNKNOWN; attrs[0].varValue.punkVal = new TestInputScope(input_scope);
+        }
         *got = 1; scope_requested_ = false; return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetEndACP(LONG* end) override { if (!lock_) return TS_E_NOLOCK; *end = static_cast<LONG>(text.size()); return S_OK; }

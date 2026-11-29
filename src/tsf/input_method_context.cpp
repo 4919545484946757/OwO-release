@@ -35,8 +35,29 @@ bool flag(ITfCompartmentMgr* manager, REFGUID id, bool& value) {
     if (known) value = result.vt == VT_I4 ? result.lVal != 0 : result.vt == VT_BOOL && result.boolVal != VARIANT_FALSE;
     VariantClear(&result); return known;
 }
+
+bool native_game_caret_is_current(HWND surface, const InputContextResolution& r) noexcept {
+    return surface && surface == edit_foreground_window() && surface == r.view && surface == r.focus &&
+        GetAncestor(surface, GA_ROOT) == surface && r.process == GetCurrentProcessId() &&
+        r.thread == GetCurrentThreadId() && edit_thread_focus_window() == surface && IsWindowEnabled(surface);
 }
-InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie cookie) {
+
+bool can_insert_at_game_caret(ITfContext* context, TfEditCookie cookie, ITfRange* selection) {
+    BOOL empty{};
+    if (selection->IsEmpty(cookie, &empty) != S_OK || !empty) return false;
+    ComPtr<ITfInsertAtSelection> insert;
+    ComPtr<ITfRange> proposed;
+    if (FAILED(context->QueryInterface(IID_PPV_ARGS(&insert))) || !insert) return false;
+    // Not even a temporary edit: the documented QUERYONLY operation uses a
+    // read cookie and a constant placeholder, never a user's text or clipboard.
+    const auto hr = insert->InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, L"a", 1, &proposed);
+    activation_trace("GAME_CARET_INSERT_QUERY", hr, context);
+    LONG relative{};
+    return hr == S_OK && proposed &&
+        proposed->CompareStart(cookie, selection, TF_ANCHOR_START, &relative) == S_OK && !relative;
+}
+}
+InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie cookie, HWND game_typing_surface) {
     InputContextResolution resolved;
     InputMethodContextFacts facts;
     bool scope_missing = false;
@@ -46,8 +67,8 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
         // A missing scope alone is not permission. This narrower fallback is
         // only for a writable TSF selection in the active, same-thread view.
         const auto foreground = edit_foreground_window();
-        resolved.ordinary_input = resolved.safety == InputMethodContextSafety::allowed ||
-            (resolved.safety == InputMethodContextSafety::unknown && (scope_missing || verified_wrapper_edit) &&
+        resolved.ordinary_input = resolved.safety == InputMethodContextSafety::allowed || resolved.game_typing_only ||
+            (!game_typing_surface && resolved.safety == InputMethodContextSafety::unknown && (scope_missing || verified_wrapper_edit) &&
              facts.status_known && facts.compartments_known && resolved.range_known &&
              resolved.view && resolved.focus && foreground &&
              resolved.process == GetCurrentProcessId() && resolved.thread == GetCurrentThreadId() &&
@@ -70,11 +91,9 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
     };
     if (!context) return finish();
     ComPtr<ITfContextView> active_view;
-    GUITHREADINFO native_focus{sizeof(native_focus)};
     if (SUCCEEDED(context->GetActiveView(&active_view)) && active_view)
         (void)active_view->GetWnd(&resolved.view);
-    if (GetGUIThreadInfo(GetCurrentThreadId(), &native_focus)) {
-        resolved.focus = native_focus.hwndFocus;
+    if ((resolved.focus = edit_thread_focus_window()) != nullptr) {
         resolved.thread = GetWindowThreadProcessId(resolved.focus, &resolved.process);
     }
     // Explicit native restrictions take precedence even if a host mistakenly
@@ -115,12 +134,15 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
     VARIANT value; VariantInit(&value);
     ComPtr<ITfInputScope> scope;
     auto hr = property ? property->GetValue(cookie, range.Get(), &value) : property_result;
+    bool scope_read = property && hr == S_OK;
     // Some context owners expose their attributes directly rather than through
     // the range property. An explicit sensitive value still takes precedence.
     if ((hr == E_FAIL || hr == E_NOTIMPL || hr == E_NOINTERFACE) && value.vt == VT_EMPTY) {
         ComPtr<ITfContextOwner> owner;
-        if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&owner))) && owner)
+        if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&owner))) && owner) {
             hr = owner->GetAttribute(GUID_PROP_INPUTSCOPE, &value);
+            scope_read = hr == S_OK;
+        }
     }
     resolved.scope_result = hr;
     activation_trace("CONTEXT_SCOPE_VALUE", hr, context);
@@ -128,6 +150,7 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
     if (SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal)
         (void)value.punkVal->QueryInterface(IID_PPV_ARGS(&scope));
     const bool native_fallback = native_scope_fallback_allowed(hr,value.vt);
+    const bool explicitly_empty_scope = scope_read && value.vt == VT_EMPTY;
     VariantClear(&value);
     if (!scope) {
         activation_trace("CONTEXT_SCOPE_UNAVAILABLE", E_NOINTERFACE, context);
@@ -137,6 +160,7 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
         if (native_fallback) {
             using compatibility::Decision;
             using compatibility::Reason;
+            bool restricted = native_restriction.decision == Decision::denied;
             facts.scope_known = native_restriction.decision == Decision::allowed;
             resolved.native_scope = facts.scope_known;
             activation_trace(facts.scope_known ? "CONTEXT_NATIVE_SCOPE_ALLOWED" : "CONTEXT_NATIVE_SCOPE_DENIED", S_OK, context);
@@ -150,6 +174,7 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
                     resolved.focus,resolved.process,resolved.thread);
                 activation_trace("CONTEXT_ACCESSIBILITY_METADATA",proof.result,context);
                 resolved.pending_verification = !proof.ready;
+                restricted |= proof.game_restricted || proof.access.decision == Decision::denied;
                 if (proof.ready) {
                     scope_missing = proof.allow_scope_fallback;
                     verified_wrapper_edit = proof.typing_only;
@@ -158,6 +183,15 @@ InputContextResolution resolve_input_context(ITfContext* context, TfEditCookie c
                     facts.read_only |= proof.access.reason == Reason::read_only;
                     facts.disabled |= proof.access.reason == Reason::disabled;
                 }
+            }
+            if (game_typing_surface && status_result == S_OK &&
+                may_probe_game_caret(facts, game_typing_surface, edit_foreground_window(), resolved,
+                                     explicitly_empty_scope, restricted) &&
+                native_game_caret_is_current(game_typing_surface, resolved) &&
+                can_insert_at_game_caret(context, cookie, range.Get()) &&
+                native_game_caret_is_current(game_typing_surface, resolved)) {
+                resolved.game_typing_only = true;
+                activation_trace("GAME_CARET_TYPING_ONLY", S_OK, context);
             }
         }
         return finish();

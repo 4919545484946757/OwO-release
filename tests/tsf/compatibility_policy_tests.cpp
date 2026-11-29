@@ -214,6 +214,30 @@ int main() {
           !geometry_discarded.anchor,"retired composition discards geometry, not ordinary typing metadata");
     next.reset();
     {
+        static std::atomic_bool first_denial;
+        UiaTextVerifier verifier([](UiaTextVerifier::Proof target) {
+            target.ready = true;
+            if (!first_denial.exchange(true)) target.access = {Decision::denied, Reason::password};
+            return target;
+        });
+        bool denied{};
+        const auto deadline = GetTickCount64() + 1000;
+        do {
+            denied = verifier.snapshot(replacement_handle, 10, 20).game_restricted;
+            if (!denied) Sleep(5);
+        } while (!denied && GetTickCount64() < deadline);
+        check(denied, "known password veto received for explicit game typing");
+        Sleep(180);
+        const auto pending = verifier.snapshot(replacement_handle, 10, 20);
+        check(!pending.ready && pending.game_restricted, "expired denial stays a veto, not fresh edit proof");
+        Sleep(30);
+        check(verifier.snapshot(replacement_handle, 10, 20).game_restricted,
+              "inconclusive recheck cannot clear a known game typing veto");
+        verifier.invalidate();
+        check(!verifier.snapshot(replacement_handle, 10, 20).game_restricted,
+              "new focus revision does not inherit the old game veto");
+    }
+    {
         static std::atomic<unsigned> prefetched_unknown{};
         UiaTextVerifier prefetch_only([](UiaTextVerifier::Proof target) {
             target.ready = true;

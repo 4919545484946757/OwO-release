@@ -1,5 +1,8 @@
 #include "owo/tsf/game_window_policy.h"
 #include <iostream>
+#ifdef _WIN32
+#include "../../src/tsf/game_sdl_text.h"
+#endif
 
 using namespace owo::tsf::game_window_policy;
 
@@ -50,4 +53,40 @@ int main() {
     CHECK(suppress_desktop_overlay(Display::presentation));
     CHECK(suppress_desktop_overlay(Display::unverified));
     CHECK(!suppress_desktop_overlay(Display::desktop));
+
+#ifdef _WIN32
+    // Pure public-API doubles; do not query the desktop or load SDL.
+    using owo::tsf::game_sdl_detail::TextApi;
+    static auto window = reinterpret_cast<SDL_Window*>(static_cast<UINT_PTR>(1));
+    static auto hwnd = reinterpret_cast<HWND>(static_cast<UINT_PTR>(2));
+    static int focus_calls = 0;
+    const TextApi ok{
+        [] { return true; },
+        [] { ++focus_calls; return window; },
+        [](SDL_Window* w) { return w == window; },
+        [](SDL_Window* w) -> std::uint32_t { return w == window ? 7U : 0U; },
+        [](std::uint32_t p, const char* name, void* fallback) -> void* {
+            return p == 7 && std::string_view(name) == "SDL.window.win32.hwnd" ? hwnd : fallback;
+        },
+    };
+    CHECK(ok.active_for(hwnd));
+    CHECK(!ok.active_for(reinterpret_cast<HWND>(static_cast<UINT_PTR>(3))));
+    CHECK(!ok.active_for(nullptr));
+    auto probe = ok;
+    focus_calls = 0;
+    probe.main_thread = [] { return false; };
+    CHECK(!probe.active_for(hwnd) && focus_calls == 0); // no main-thread-only call
+    probe = ok;
+    probe.pointer_property = nullptr;
+    CHECK(!probe.active_for(hwnd) && focus_calls == 0); // fail closed on an older ABI
+    probe = ok;
+    probe.keyboard_focus = []() -> SDL_Window* { return nullptr; };
+    CHECK(!probe.active_for(hwnd));
+    probe = ok;
+    probe.text_active = [](SDL_Window*) { return false; };
+    CHECK(!probe.active_for(hwnd));
+    probe = ok;
+    probe.window_properties = [](SDL_Window*) -> std::uint32_t { return 0; };
+    CHECK(!probe.active_for(hwnd));
+#endif
 }

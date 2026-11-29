@@ -20,6 +20,13 @@ inline constexpr UINT scene_notice_show_flags(bool already_visible) noexcept {
     return overlay_show_flags(already_visible);
 }
 
+// The candidate HWND is created when the TIP activates, potentially before
+// the game moves its own window into the topmost band. On a verified desktop,
+// raise the candidate on its first visible frame, but not on subsequent frames.
+inline constexpr UINT candidate_show_flags(bool game, bool already_visible) noexcept {
+    return overlay_show_flags(game && already_visible);
+}
+
 // An owned popup follows its input host, but must never activate that host.
 inline void bind_candidate_owner(HWND candidate, HWND shadow, HWND host) noexcept {
     if (!host || host == candidate || host == shadow) return;

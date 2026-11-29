@@ -68,7 +68,7 @@ struct Snapshot {
 };
 std::optional<Snapshot> capture(ITfContext* context, TfClientId client, bool with_context,
                                bool metadata_only = false, const EditWindowIdentity& trusted = {},
-                               ITfRange* expected = nullptr) {
+                               ITfRange* expected = nullptr, HWND game_surface = nullptr) {
     wchar_t executable[32768]{};
     GetModuleFileNameW(nullptr, executable, 32768);
     auto application = std::filesystem::path(executable).filename().wstring();
@@ -77,8 +77,8 @@ std::optional<Snapshot> capture(ITfContext* context, TfClientId client, bool wit
         if (application == blocked) return std::nullopt;
     Snapshot snapshot;
     const auto ok = edit(context, client, false, [&](TfEditCookie cookie) {
-        const auto resolution = resolve_input_context(context, cookie);
-        if (!resolution.ordinary_input) return E_ACCESSDENIED;
+        const auto resolution = resolve_input_context(context, cookie, game_surface);
+        if (!resolution.ordinary_input || resolution.game_typing_only) return E_ACCESSDENIED;
         snapshot.window = edit_window_identity(resolution);
         if (expected && snapshot.window != trusted) return E_ACCESSDENIED;
         snapshot.needs_trust = !advanced_edit_allowed(resolution, trusted);
@@ -548,7 +548,8 @@ bool SelectionAssistant::test(ITfContext* context, WPARAM key, LPARAM flags) {
         unmodified_action(key) || matches_trigger(key);
     return !key_repeated(flags) && matches_trigger(key) && !service_.has_composition() &&
         focus() && gate(L"selection-assistant.enabled") &&
-        service_.plugin_context_is_current(context) && capture(context, service_.client_id_, false, true).has_value();
+        service_.plugin_context_is_current(context) &&
+        capture(context, service_.client_id_, false, true, {}, nullptr, service_.game_typing_surface()).has_value();
 }
 bool SelectionAssistant::key(ITfContext* context, WPARAM key, LPARAM flags) {
     if (active_) {
@@ -567,7 +568,8 @@ bool SelectionAssistant::key(ITfContext* context, WPARAM key, LPARAM flags) {
         !service_.plugin_context_is_current(context)) return false;
     const auto selected_focus = focus();
     if (!selected_focus) return false;
-    auto selected = capture(context, service_.client_id_, gate(L"context.enabled"));
+    auto selected = capture(context, service_.client_id_, gate(L"context.enabled"), false, {}, nullptr,
+                            service_.game_typing_surface());
     if (!selected || focus() != selected_focus) return false;
     service_.clear_composition(); // Invalidate any late ordinary-candidate update.
     context_ = context; range_ = selected->range; selection_ = std::move(selected->text); surrounding_ = std::move(selected->context);
@@ -598,7 +600,7 @@ void SelectionAssistant::confirm_window() {
     if (!service_.plugin_context_is_current(context_.Get()) || focus() != focus_ ||
         !gate(L"selection-assistant.enabled")) { service_.clear_composition(); return; }
     auto selected = capture(context_.Get(), service_.client_id_, gate(L"context.enabled"),
-                            false, trust_window_, range_.Get());
+                            false, trust_window_, range_.Get(), service_.game_typing_surface());
     if (!selected) { service_.clear_composition(); return; }
     range_ = selected->range;
     selection_ = std::move(selected->text);

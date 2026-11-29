@@ -1,4 +1,5 @@
 #include "activation_trace.h"
+#include "game_sdl_text.h"
 #include "owo/tsf/scheme_commit.h"
 #include "text_service.h"
 #include "owo/tsf/input_method_context.h"
@@ -626,9 +627,10 @@ public:
     CommitEditSession(ITfContext* context, std::wstring text,
                       ITfRange* expected_end = nullptr, std::wstring_view expected_prefix = {},
                       bool capture_end = false, ITfComposition* composition = nullptr,
-                      bool capture_undo = false)
+                      bool capture_undo = false, std::function<HWND()> game_check = {})
         : context_(context), text_(std::move(text)), expected_end_(expected_end),
-          expected_prefix_(expected_prefix), capture_end_(capture_end), capture_undo_(capture_undo) {
+          expected_prefix_(expected_prefix), capture_end_(capture_end), capture_undo_(capture_undo),
+          game_check_(std::move(game_check)) {
         context_->AddRef();
         composition_ = composition;
         if (composition_) composition_->AddRef();
@@ -658,8 +660,13 @@ public:
         return static_cast<ULONG>(remaining);
     }
     HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
-        const auto resolution = resolve_input_context(context_,cookie);
+        const HWND surface = game_check_ ? game_check_() : nullptr;
+        if (game_check_ && !surface) return E_ACCESSDENIED;
+        const auto resolution = resolve_input_context(context_, cookie, surface);
         if(!resolution.ordinary_input)return E_ACCESSDENIED;
+        if (game_check_ && (surface != resolution.view || surface != resolution.focus ||
+            (!resolution.game_typing_only && resolution.safety != InputMethodContextSafety::allowed)))
+            return E_ACCESSDENIED;
         TF_SELECTION selection{};
         ULONG fetched = 0;
         HRESULT result = context_->GetSelection(cookie, TF_DEFAULT_SELECTION, 1,
@@ -668,14 +675,21 @@ public:
             release_interface(selection.range);
             return FAILED(result) ? result : E_FAIL;
         }
-        learning_continues_ = learning_range_is_contiguous(
+        if (game_check_) {
+            BOOL empty = FALSE;
+            if (selection.range->IsEmpty(cookie, &empty) != S_OK || !empty || game_check_() != surface) {
+                selection.range->Release();
+                return E_ACCESSDENIED;
+            }
+        }
+        learning_continues_ = !game_check_ && learning_range_is_contiguous(
             selection.range, expected_end_, cookie, expected_prefix_);
         if (composition_) {
             selection.range->Release(); selection.range = nullptr;
             result = composition_->GetRange(&selection.range);
             if (FAILED(result) || !selection.range) return FAILED(result) ? result : E_FAIL;
         }
-        if (capture_undo_) undo_ = CandidateUndoEvidence::capture(
+        if (capture_undo_ && !game_check_) undo_ = CandidateUndoEvidence::capture(
             context_, selection.range, cookie, text_, resolution, composition_ != nullptr);
         result = selection.range->SetText(cookie, 0, text_.data(),
                                           static_cast<LONG>(text_.size()));
@@ -688,7 +702,7 @@ public:
             // explicit SetSelection is not accepted. A later keypress still
             // has to prove the exact committed span and live caret position.
             if (undo_) undo_->finish(context_, cookie);
-            if (SUCCEEDED(caret_result) && capture_end_) {
+            if (SUCCEEDED(caret_result) && capture_end_ && !game_check_) {
                 BOOL empty = FALSE;
                 if (FAILED(selection.range->Clone(&committed_end_)) || !committed_end_ ||
                     FAILED(committed_end_->IsEmpty(cookie, &empty)) || !empty ||
@@ -718,6 +732,7 @@ private:
     ITfRange* committed_end_{};
     bool capture_end_{};
     bool capture_undo_{};
+    std::function<HWND()> game_check_;
     bool learning_continues_{};
     ITfComposition* composition_{};
     std::optional<CandidateUndoEvidence> undo_;
@@ -1412,6 +1427,10 @@ bool TextService::should_eat_key(const WPARAM key) const noexcept {
 
 void TextService::refresh_game_scene(bool force) {
     if (!thread_manager_ || game_scene_transition_) return;
+#ifdef OWO_TSF_TEST_ACCESS
+    if (game_keyboard_focus_ && test_game_typing_surface_ && test_edit_foreground == test_game_typing_surface_ &&
+        game_foreground_ == test_game_typing_surface_) return;
+#endif
     // A borderless/windowed transition often keeps the exact same focused TSF
     // document. Poll only its foreground input thread; no system-wide watcher.
     const bool observe = game_keyboard_focus_ && shortcut_config_.game_mode_enabled &&
@@ -1424,6 +1443,7 @@ void TextService::refresh_game_scene(bool force) {
     if (!observe) game_detector_.invalidate();
     const bool same = game && game == game_foreground_;
     set_game_foreground(game);
+    if (game_typing_only_ && has_composition() && !game_typing_surface()) clear_composition();
     const bool blocked = game_overlays_blocked();
     if (same && blocked != game_overlay_was_blocked_) {
         if (blocked) { hide_game_scene_notice(); cancel_scheme_picker(); }
@@ -1444,6 +1464,8 @@ void TextService::set_game_foreground(HWND game) {
     game_config_check_after_ = 0;
     game_foreground_ = nullptr;
     game_input_scene_ = false;
+    game_typing_only_ = false;
+    game_chat_reported_ = 0;
     game_gesture_key_ = 0;
     game_owned_keys_.reset();
     language_space_key_suppressed_ = false;
@@ -1492,6 +1514,11 @@ void TextService::toggle_game_scene(HWND expected) {
     scheme_picker_escape_suppressed_ = false;
     alt_code_numpad_down_mask_ = 0;
     game_input_scene_ = !game_input_scene_;
+    game_chat_reported_ = 0;
+    if (std::exchange(game_typing_only_, false)) {
+        recent_language_context_.clear();
+        recent_language_input_.clear();
+    }
     activation_trace(game_input_scene_ ? "GAME_SCENE_SWITCH_INPUT" : "GAME_SCENE_SWITCH_OPERATION");
     game_notice_lifetime_.request(GetTickCount64());
     sync_preserved_language_key();
@@ -1551,7 +1578,7 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags
     if (agent_trust_pending_ && !command_modifier_down() && !key_down(VK_SHIFT) &&
         (key == '1' || key == '2' || key == VK_ESCAPE ||
         key == VK_SPACE || key == VK_RETURN)) { *eaten = TRUE; return S_OK; }
-    if (selection_assistant_.test(context, key, flags)) { *eaten = TRUE; return S_OK; }
+    if (!game_typing_only_ && selection_assistant_.test(context, key, flags)) { *eaten = TRUE; return S_OK; }
     if (selection_assistant_.active() && !(is_control_key(key) && scheme_picker_binding_enabled())) clear_composition();
     *eaten = (plugin_scheme_selected() ? plugin_should_eat_key(context, key, flags)
                                      : should_eat_key(key)) ? TRUE : FALSE;
@@ -1614,7 +1641,7 @@ HRESULT TextService::handle_key_down(ITfContext* context, WPARAM key, LPARAM fla
             choose_agent_window_trust(true);
         return S_OK;
     }
-    if (!(is_control_key(key) && scheme_picker_binding_enabled()) &&
+    if (!game_typing_only_ && !(is_control_key(key) && scheme_picker_binding_enabled()) &&
         selection_assistant_.key(context, key, flags)) { *eaten = TRUE; return S_OK; }
     if (plugin_scheme_selected()) return handle_plugin_key(context, key, flags, eaten);
     if (inline_preedit_ && inline_preedit_->take_termination()) clear_composition();
@@ -2747,12 +2774,13 @@ bool TextService::present_candidate_surface() noexcept {
     if (!updated) return false;
     // WS_EX_TOPMOST places the window in the topmost band at creation, but
     // another topmost foreground window can subsequently cover it. Publishing
-    // a layered bitmap does not restore Z order. Reassert it on every completed
-    // frame, without activating, moving, resizing or clearing the bitmap.
+    // a layered bitmap does not restore Z order. In a composited game, present
+    // above the host once per show without reordering it on every painted frame.
     const HWND host = GetForegroundWindow();
     if (foreground_focus_) bind_candidate_owner(candidate_window_, candidate_shadow_window_, host);
     const bool shown = SetWindowPos(candidate_window_, HWND_TOPMOST, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | overlay_show_flags(game_scene_active())) != FALSE;
+                        SWP_NOMOVE | SWP_NOSIZE | candidate_show_flags(game_scene_active(),
+                            IsWindowVisible(candidate_window_) != FALSE)) != FALSE;
     if (shown && message_window_ && !candidate_order_timer_)
         candidate_order_timer_ = SetTimer(message_window_, kCandidateWindowOrderTimer, 100, nullptr) != 0;
     return shown;
@@ -4039,6 +4067,25 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
+HWND TextService::game_typing_surface() const noexcept {
+    if (!game_input_scene_ || !game_keyboard_focus_ || !foreground_focus_ ||
+        (shortcut_config_.input_scheme != "full_pinyin" && shortcut_config_.input_scheme != "exact_code")) return nullptr;
+#ifdef OWO_TSF_TEST_ACCESS
+    if (test_game_typing_surface_ && test_edit_foreground == test_game_typing_surface_ &&
+        game_foreground_ == test_game_typing_surface_) return test_game_typing_surface_;
+#endif
+    return active_sdl3_text_surface(game_foreground_) ? game_foreground_ : nullptr;
+}
+
+std::function<HWND()> TextService::game_write_check(ITfContext* context) {
+    if (!game_typing_only_) return {};
+    return [owner = Microsoft::WRL::ComPtr<TextService>(this), context,
+            game = game_foreground_, epoch = game_session_epoch_]() -> HWND {
+        return owner->game_typing_only_ && owner->game_session_epoch_ == epoch &&
+            game && owner->game_typing_surface() == game && owner->plugin_context_is_current(context) ? game : nullptr;
+    };
+}
+
 bool TextService::dispatch_game_queue_key(WPARAM key, LPARAM flags) {
     // SDL-style loops can handle a WM_KEYDOWN as a gameplay event before
     // forwarding it for text translation. Offer it to the foreground TIP at
@@ -4250,7 +4297,7 @@ LRESULT CALLBACK TextService::scheme_keyboard_proc(int code, WPARAM message, LPA
 void TextService::queue_candidate_request(const CandidateRequestReason reason) {
     if (plugin_scheme_selected()) { queue_plugin_compose(); return; }
     schedule_candidate_request(reason);
-    if constexpr (!ZeroCandidate::kAutomaticGenerationPaused) zero_candidate_.observe();
+    if constexpr (!ZeroCandidate::kAutomaticGenerationPaused) { if (!game_typing_only_) zero_candidate_.observe(); }
 }
 
 bool TextService::symbol_composition_enabled() const noexcept {
@@ -4320,7 +4367,7 @@ std::optional<std::wstring> TextService::composition_symbol_for_key(const WPARAM
 }
 
 bool TextService::is_agent_mode() const noexcept {
-    return !plugin_scheme_selected() && ((!input_buffer_.empty() && input_buffer_.front() == L'v') ||
+    return !game_typing_only_ && !plugin_scheme_selected() && ((!input_buffer_.empty() && input_buffer_.front() == L'v') ||
            !agent_session_id_.empty());
 }
 
@@ -4416,7 +4463,7 @@ void TextService::queue_agent_action(const agent::Action action,
                                      const std::uint32_t page,
                                      const std::uint64_t task_revision,
                                      std::vector<agent::SlotUpdate> slot_updates) {
-    if (!check_agent_window(action)) return;
+    if (game_typing_only_ || !check_agent_window(action)) return;
     if (agent_session_id_.empty()) {
         agent_session_id_ = new_agent_session_id();
         agent_last_request_id_.clear();
@@ -4961,6 +5008,10 @@ void TextService::schedule_candidate_request(const CandidateRequestReason reason
             active_candidate_request_id_, context_generation_, candidate_page_, request_input,
             candidates_expanded_, correction_enabled_, previous_input,
             std::move(request_context)};
+        if (game_typing_only_) {
+            pending.feedback_input.clear();
+            pending.language_context.clear();
+        }
         // Navigation is a view of the current composition, not a new
         // keystroke. Going back to page zero must not request a cold preview.
         pending.defer_expensive_candidates = reason == CandidateRequestReason::composition_edit &&
@@ -5004,6 +5055,7 @@ void TextService::schedule_candidate_request(const CandidateRequestReason reason
 }
 
 void TextService::append_language_context(const std::wstring_view text) {
+    if (game_typing_only_) return;
     append_ranking_language_context(recent_language_context_, text);
     append_bounded_language_context(recent_agent_context_, text, 4096);
     queue_agent_context(std::wstring(text));
@@ -5037,6 +5089,7 @@ void TextService::queue_agent_context(std::wstring text) {
 
 void TextService::queue_commit_feedback(std::wstring candidate, std::wstring input,
                                         std::wstring context) {
+    if (game_typing_only_) return;
     if (shortcut_config_.input_scheme != "full_pinyin" && shortcut_config_.input_scheme != "exact_code") return;
     // Symbol-decorated commits are not new phonetic dictionary entries. Keep
     // their document/context effect, but do not teach punctuation as syllables
@@ -5998,9 +6051,9 @@ float TextService::zero_candidate_width(std::wstring_view text) const {
 void TextService::sync_inline_preedit() {
     if (selection_assistant_.active()) { if (inline_preedit_) inline_preedit_->cancel(); return; }
     const bool plugin = plugin_scheme_selected();
-    const bool use_inline = plugin ? (scheme_presentation_ && scheme_presentation_->inline_preview)
+    const bool use_inline = !game_typing_only_ && (plugin ? (scheme_presentation_ && scheme_presentation_->inline_preview)
         : !undo_preview_in_window_ && shortcut_config_.input_scheme == "full_pinyin" &&
-            shortcut_config_.pinyin_preview_location == "input";
+            shortcut_config_.pinyin_preview_location == "input");
     // Do not reenter a TSF write while applying a plugin result under a read
     // lock or while the commit edit is replacing the composition.
     if (plugin_input_committing_ && plugin) return;
@@ -6995,7 +7048,7 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
         for (const auto offset : manual_breaks_) if (offset < source_end) staged.manual_breaks.push_back(offset);
         staged_candidates_.push_back(std::move(staged));
         staged_cursor_ = staged_candidates_.size();
-        recent_language_input_ = learned_input;
+        if (!game_typing_only_) recent_language_input_ = learned_input;
         input_buffer_.erase(0, source_end);
         consume_manual_breaks(source_end);
         input_cursor_ = input_buffer_.size();
@@ -7018,6 +7071,7 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
         else queue_candidate_request();
         return S_OK;
     }
+    const bool local_chat = game_typing_only_;
     const auto prior_staged = staged_candidates_;
     auto learning_chain = learning_chain_;
     const auto learning_generation = context_generation_;
@@ -7034,7 +7088,7 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
     auto* session = new (std::nothrow) CommitEditSession(context, std::move(inserted),
         same_context(context, learning_document_) ? learning_insertion_end_ : nullptr,
         learning_chain.text(), !finishes_composition && suffix.empty(),
-        inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr, undo_input.has_value());
+        inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr, undo_input.has_value(), game_write_check(context));
     if (session == nullptr) return E_OUTOFMEMORY;
     HRESULT session_result = E_FAIL;
     const HRESULT request_result = context->RequestEditSession(
@@ -7047,10 +7101,12 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
     session->Release();
     if (SUCCEEDED(request_result) && SUCCEEDED(session_result)) {
         if (!learning_continues) learning_chain.clear();
-        if (!staged_candidates_.empty()) append_language_context(staged_text());
-        append_language_context(committed);
-        append_language_context(suffix);
-        recent_language_input_ = learned_input;
+        if (!local_chat) {
+            if (!staged_candidates_.empty()) append_language_context(staged_text());
+            append_language_context(committed);
+            append_language_context(suffix);
+            recent_language_input_ = learned_input;
+        }
         staged_candidates_.clear();
         staged_cursor_ = 0;
         if (finishes_composition) {
@@ -7070,6 +7126,11 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
             queue_candidate_request();
         }
 
+        if (local_chat) {
+            recent_language_input_.clear();
+            release_interface(committed_end);
+            return S_OK;
+        }
         std::wstring feedback_context = previous_context;
         std::wstring composite_text;
         std::wstring composite_input;
@@ -7158,12 +7219,13 @@ HRESULT TextService::commit_text(ITfContext* context, std::wstring text, bool* l
                                  std::optional<CandidateUndoEvidence>* undo) {
     if (learning_continues) *learning_continues = false;
     if (context == nullptr || text.empty()) return E_INVALIDARG;
+    const bool local_chat = game_typing_only_;
     const std::wstring committed = text;
     const auto generation = context_generation_;
     auto* session = new (std::nothrow) CommitEditSession(context, std::move(text),
         learning_continues && same_context(context, learning_document_) ? learning_insertion_end_ : nullptr,
         learning_continues ? learning_chain_.text() : std::wstring_view{}, false,
-        inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr, undo != nullptr);
+        inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr, undo != nullptr, game_write_check(context));
     if (session == nullptr) return E_OUTOFMEMORY;
     HRESULT session_result = E_FAIL;
     const HRESULT request_result = context->RequestEditSession(
@@ -7176,16 +7238,17 @@ HRESULT TextService::commit_text(ITfContext* context, std::wstring text, bool* l
     if (SUCCEEDED(request_result) && SUCCEEDED(session_result)) {
         clear_candidate_undo();
         if (!learning_continues) reset_learning_chain();
-        append_language_context(committed);
+        if (!local_chat) append_language_context(committed);
     }
     return FAILED(request_result) ? request_result : session_result;
 }
 
 HRESULT TextService::commit_raw_input(ITfContext* context) {
     if (context == nullptr || input_buffer_.empty()) return E_INVALIDARG;
+    const bool local_chat = game_typing_only_;
     const std::wstring committed = input_buffer_;
     auto* session = new (std::nothrow) CommitEditSession(context, committed, nullptr, {}, false,
-        inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr);
+        inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr, false, game_write_check(context));
     if (session == nullptr) return E_OUTOFMEMORY;
     HRESULT session_result = E_FAIL;
     const HRESULT request_result = context->RequestEditSession(
@@ -7194,11 +7257,11 @@ HRESULT TextService::commit_raw_input(ITfContext* context) {
     session->Release();
     if (SUCCEEDED(request_result) && SUCCEEDED(session_result)) {
         clear_candidate_undo();
-        append_language_context(committed);
+        if (!local_chat) append_language_context(committed);
         clear_composition();
         // Raw spellings are not linguistic context, but a trailing number is
         // useful for the next word, including hosts without readable context.
-        recent_language_context_ = engine::ranking_context_ends_in_number(std::wstring_view(committed)) ? L"0" : L"";
+        recent_language_context_ = !local_chat && engine::ranking_context_ends_in_number(std::wstring_view(committed)) ? L"0" : L"";
         recent_language_input_.clear();
     }
     return FAILED(request_result) ? request_result : session_result;
@@ -7206,6 +7269,7 @@ HRESULT TextService::commit_raw_input(ITfContext* context) {
 
 HRESULT TextService::commit_pending_composition(ITfContext* context) {
     if (context == nullptr || !has_composition()) return E_INVALIDARG;
+    const bool local_chat = game_typing_only_;
     const std::wstring previous_context = recent_language_context_;
     const auto staged = staged_candidates_;
     auto learning_chain = learning_chain_;
@@ -7216,6 +7280,7 @@ HRESULT TextService::commit_pending_composition(ITfContext* context) {
     std::optional<CandidateUndoEvidence> undo;
     const HRESULT result = commit_text(context, std::move(text), &learning_continues, undo_input ? &undo : nullptr);
     if (SUCCEEDED(result)) {
+        if (local_chat) { clear_composition(); return result; }
         if (!learning_continues) learning_chain.clear();
         std::wstring feedback_context = previous_context;
         std::wstring composite_text;
@@ -7874,9 +7939,27 @@ bool TextService::plugin_context_allowed(ITfContext* context, bool* pending, boo
         return ordinary ? resolution.ordinary_input : resolution.safety == InputMethodContextSafety::allowed;
     };
     const auto check = [&](TfEditCookie cookie) {
-        const auto resolution = resolve_input_context(context, cookie);
+        const HWND surface = ordinary ? game_typing_surface() : nullptr;
+        if (game_typing_only_ && (!ordinary || !surface)) return false;
+        const auto resolution = resolve_input_context(context, cookie, surface);
         const bool safe = allowed(resolution) && scheme_selection_allowed(context, cookie);
-        if (safe && previous_number) *previous_number = preceding_numeric_symbol(context, cookie, resolution.safety);
+        if (!safe && ordinary && game_input_scene_ && resolution.safety == InputMethodContextSafety::unknown) {
+            const unsigned reason = surface ? 2U : 1U;
+            if (!(game_chat_reported_ & reason)) {
+                game_chat_reported_ |= reason;
+                activation_trace(surface ? "GAME_CHAT_CARET_UNVERIFIED" : "GAME_CHAT_NO_ACTIVE_TEXT_SURFACE");
+            }
+        }
+        if (safe && resolution.game_typing_only && !game_typing_only_) {
+            game_typing_only_ = true;
+            recent_language_context_.clear();
+            recent_language_input_.clear();
+            recent_agent_context_.clear();
+            clear_candidate_undo();
+            reset_learning_chain();
+            activation_trace("GAME_CHAT_LOCAL_TYPING");
+        }
+        if (safe && previous_number && !game_typing_only_) *previous_number = preceding_numeric_symbol(context, cookie, resolution.safety);
         return safe;
     };
     if (plugin_read_context_ == context) return check(plugin_read_cookie_);

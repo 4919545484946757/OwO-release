@@ -8,6 +8,9 @@ int main() {
     static_assert(game_scene_rows.size() == 2 && !game_scene_rows[0].input && game_scene_rows[1].input);
     static_assert((scene_notice_show_flags(false) & (SWP_NOACTIVATE | SWP_NOOWNERZORDER)) ==
                   (SWP_NOACTIVATE | SWP_NOOWNERZORDER));
+    static_assert(!(candidate_show_flags(true, false) & SWP_NOZORDER) &&
+                   (candidate_show_flags(true, true) & SWP_NOZORDER) &&
+                  !(candidate_show_flags(false, true) & SWP_NOZORDER));
     GameSceneNoticeLifetime lifetime;
     lifetime.request(100);
     // A busy Shell probe cannot dismiss the gesture. Start the visible
@@ -94,6 +97,19 @@ int main() {
         passed = owo::tsf::candidate_needs_raise(candidate, host) && passed;
         passed = owo::tsf::raise_candidate_windows(candidate, shadow) && passed;
         passed = !owo::tsf::candidate_needs_raise(candidate, host) && passed;
+        // The game was raised after the TIP created its hidden candidate.
+        // Match presenting the actual candidate: bind its owner, show without
+        // activation, then verify that painting again leaves other popups alone.
+        const auto original_capture = GetCapture();
+        ShowWindow(candidate, SW_HIDE);
+        SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        passed = SetWindowPos(candidate, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                candidate_show_flags(true, IsWindowVisible(candidate) != FALSE)) &&
+            !candidate_needs_raise(candidate, host) && passed;
+        SetWindowPos(shadow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        passed = SetWindowPos(candidate, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                candidate_show_flags(true, IsWindowVisible(candidate) != FALSE)) &&
+            candidate_needs_raise(candidate, shadow) && GetCapture() == original_capture && passed;
         // Updating a notice must not change its order relative to the game,
         // nor transfer foreground or capture.
         constexpr DWORD passive = WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;

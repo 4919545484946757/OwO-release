@@ -37,6 +37,41 @@ int main() {
     const auto consent = edit_window_identity(unclassified);
     check(!advanced_edit_allowed(unclassified), "ordinary input alone does not authorize advanced edit");
     check(advanced_edit_allowed(unclassified, consent), "one-time consent matches a writable window");
+    unclassified.game_typing_only = true;
+    check(!advanced_edit_allowed(unclassified, consent), "game caret cannot authorize model or advanced editing even with trust");
+    unclassified.game_typing_only = false;
+    {
+        InputMethodContextFacts facts;
+        facts.status_known = facts.compartments_known = true;
+        auto target = unclassified;
+        target.range_known = true;
+        const auto game = target.view;
+        const auto probe = [&](const InputMethodContextFacts& evidence) {
+            return may_probe_game_caret(evidence, game, game, target, true, false);
+        };
+        check(probe(facts), "explicit game target and known empty scope permit a query only");
+        check(!may_probe_game_caret(facts, nullptr, game, target, true, false) &&
+              !may_probe_game_caret(facts, game, nullptr, target, true, false) &&
+              !may_probe_game_caret(facts, game, game, target, false, false) &&
+              !may_probe_game_caret(facts, game, game, target, true, true),
+              "outside scene, wrong foreground, malformed scope, or accessibility denial blocks the query");
+        for (const auto restriction : {&InputMethodContextFacts::sensitive_scope, &InputMethodContextFacts::disabled,
+                                        &InputMethodContextFacts::read_only, &InputMethodContextFacts::empty_context,
+                                        &InputMethodContextFacts::loading, &InputMethodContextFacts::scope_known}) {
+            auto unsafe = facts; unsafe.*restriction = true;
+            check(!probe(unsafe), "never override explicit scope or a TSF restriction");
+        }
+        for (const auto evidence : {&InputMethodContextFacts::status_known, &InputMethodContextFacts::compartments_known}) {
+            auto unknown = facts; unknown.*evidence = false;
+            check(!probe(unknown), "missing status/compartment evidence blocks the query");
+        }
+        target.range_known = false;
+        check(!probe(facts), "missing TSF range blocks the query");
+        target.range_known = true; target.view = nullptr;
+        check(!probe(facts), "unknown view blocks the query");
+        target.view = game; target.focus = reinterpret_cast<HWND>(2);
+        check(!probe(facts), "other focused surface blocks the query");
+    }
     ++unclassified.thread;
     check(!advanced_edit_allowed(unclassified, consent), "another window thread cannot inherit consent");
     --unclassified.thread;

@@ -167,6 +167,8 @@ public:
         bool geometry_requested{};
         ULONGLONG geometry_revision{};
         std::optional<RECT> anchor;
+        // Only a veto for explicit game typing, never positive access evidence.
+        bool game_restricted{};
     };
     using Probe = Proof (*)(Proof);
     explicit UiaTextVerifier(Probe probe = nullptr) : state_(std::make_shared<State>()) {
@@ -187,6 +189,7 @@ public:
         std::lock_guard lock(state_->mutex);
         state_->wanted = {};
         state_->proof = {};
+        state_->game_restricted = false;
         state_->retry_after = 0;
         state_->geometry_until = 0;
         state_->input_requested = false;
@@ -229,14 +232,16 @@ private:
         if (state.wanted.focus != focus || state.wanted.pid != pid || state.wanted.thread != thread) {
             state.wanted = {focus,pid,thread,0,++state.revision};
             state.proof = {};
+            state.game_restricted = false;
             state.retry_after = 0;
             state.geometry_until = 0;
             state.input_requested = false;
         }
         state.input_requested |= input_requested;
         if (candidate_geometry) state.geometry_until = now + 230;
-        const auto result = current(state.proof, focus, pid, thread, state.revision, now)
+        auto result = current(state.proof, focus, pid, thread, state.revision, now)
             ? state.proof : Proof{};
+        result.game_restricted = state.game_restricted;
         // At most one pending refresh. A slow verifier must not be retried on
         // every key: throttle from completion, including timeouts.
         if ((!result.ready || (candidate_geometry && !result.geometry_requested) ||
@@ -251,7 +256,7 @@ private:
     struct State {
         std::mutex mutex;
         std::condition_variable ready;
-        bool stopping{}, running{}, input_requested{};
+        bool stopping{}, running{}, input_requested{}, game_restricted{};
         Proof wanted{}, proof{};
         ULONGLONG revision{}, retry_after{}, geometry_until{}, geometry_revision{};
         Probe test_probe{};
@@ -396,7 +401,13 @@ private:
                     value.geometry_requested=false;
                 }
                 const auto now=GetTickCount64();
-                if (value.ready && current(value,target.focus,target.pid,target.thread,target.revision,now))
+                const bool fresh = value.ready && current(value,target.focus,target.pid,target.thread,target.revision,now);
+                // An expired positive proof never grants access. Conversely,
+                // provider timeout or a later inconclusive result must not
+                // undo a known password/disabled/readonly denial on this focus.
+                if (value.ready && value.access.decision == Decision::denied) state.game_restricted = true;
+                else if (fresh && value.access.decision == Decision::allowed) state.game_restricted = false;
+                if (fresh)
                     state.proof=value;
                 else {
                     state.proof={};
