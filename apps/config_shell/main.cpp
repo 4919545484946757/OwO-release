@@ -91,6 +91,8 @@ bool apply(owo::config::AppConfig& config, const std::wstring_view field,
         return parse_shortcuts(value, config.correction_shortcuts);
     if (field == L"language_shortcut")
         return parse_shortcuts(value, config.language_shortcuts);
+    if (field == L"game_mode_shortcut")
+        return parse_shortcuts(value, config.game_mode_shortcuts);
     if (field == L"raw_input_shortcut")
         return parse_shortcuts(value, config.raw_input_shortcuts);
     if (field == L"cursor_left_shortcut")
@@ -157,6 +159,8 @@ bool apply(owo::config::AppConfig& config, const std::wstring_view field,
         config.language_shortcut_enabled = parsed;
     else if (field == L"input_scheme_picker_enabled")
         config.input_scheme_picker_enabled = parsed;
+    else if (field == L"game_mode_enabled")
+        config.game_mode_enabled = parsed;
     else if (field == L"raw_input_shortcut_enabled")
         config.raw_input_shortcut_enabled = parsed;
     else if (field == L"cursor_left_shortcut_enabled")
@@ -200,7 +204,7 @@ void usage() {
                  "<expanded-next-enabled> <expanded-next-keys> "
                  "[<pinyin-symbol-compatibility-enabled> <separator-shortcut-enabled> <separator-shortcuts>]]]]]]]]]]]]] | "
                  "watch <timeout-ms>\n"
-                 "The complete set-all form ends with <stanza-enabled> <selection-assistant-shortcuts>.\n";
+                 "The complete set-all form ends with <stanza-enabled> <selection-assistant-shortcuts> <game-mode-enabled> <game-mode-shortcuts>.\n";
 }
 
 }  // namespace
@@ -418,7 +422,7 @@ int wmain(const int argc, wchar_t** argv) {
         (argc == 7 || argc == 13 || argc == 14 || argc == 15 || argc == 23 ||
          argc == 24 || argc == 27 || argc == 30 || argc == 32 || argc == 35 ||
          argc == 36 || argc == 38 || argc == 39 || argc == 40 || argc == 44 || argc == 47 || argc == 48 ||
-         argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53 || argc == 54 || argc == 55 || argc == 56 || argc == 57)) {
+         argc == 49 || argc == 50 || argc == 51 || argc == 52 || argc == 53 || argc == 54 || argc == 55 || argc == 56 || argc == 57 || argc == 59)) {
         owo::config::ConfigStore store;
         const auto loaded = store.load(path);
         if (!loaded.success) return 3;
@@ -485,7 +489,9 @@ int wmain(const int argc, wchar_t** argv) {
             (argc >= 54 && !apply(value, L"candidate_fallback_position", argv[53])) ||
             (argc >= 55 && !apply(value, L"stanza_boundary_comparison_enabled", argv[54])) ||
             (argc >= 56 && !apply(value, L"stanza_enabled", argv[55])) ||
-            (argc >= 57 && !apply(value, L"selection_assistant_shortcut", argv[56]))) {
+            (argc >= 57 && !apply(value, L"selection_assistant_shortcut", argv[56])) ||
+            (argc >= 59 && (!apply(value, L"game_mode_enabled", argv[57]) ||
+                            !apply(value, L"game_mode_shortcut", argv[58])))) {
             std::cerr << "invalid configuration value type\n";
             return 4;
         }

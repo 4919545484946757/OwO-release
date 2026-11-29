@@ -8,7 +8,8 @@
 
 namespace owo::config {
 
-inline constexpr std::uint32_t kConfigSchemaVersion = 28;
+inline constexpr std::uint32_t kConfigSchemaVersion = 29;
+inline constexpr char kDefaultGameModeShortcut[] = "Ctrl+Shift+Space";
 
 // Append-only bit order: each physical ASCII punctuation has its own preference.
 inline constexpr std::string_view kChinesePunctuationSources = ",.<>?;:[]{}\\|-_+=`~'\"()!$^";
@@ -65,6 +66,9 @@ struct AppConfig {
     bool language_shortcut_enabled{true};
     std::vector<std::string> language_shortcuts{"Ctrl+Space"};
     bool input_scheme_picker_enabled{true};
+    // A global preference. The current game scene is ephemeral, not persisted.
+    bool game_mode_enabled{true};
+    std::vector<std::string> game_mode_shortcuts{kDefaultGameModeShortcut};
     bool raw_input_shortcut_enabled{true};
     std::vector<std::string> raw_input_shortcuts{"Enter"};
     bool cursor_left_shortcut_enabled{true};

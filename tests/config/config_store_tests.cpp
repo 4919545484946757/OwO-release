@@ -133,6 +133,30 @@ int main(const int argc, char** argv) {
         selection.language_shortcut_enabled = false;
         if (!owo::config::validate_config(selection).ok) return 138;
     }
+    {
+        owo::config::AppConfig game;
+        if (!game.game_mode_enabled || game.game_mode_shortcuts != std::vector<std::string>{"Ctrl+Shift+Space"}) return 139;
+        const auto compact = owo::config::serialize_config(game);
+        // Moving the old language-switch binding onto the new chord must not
+        // silently unbind the user's key or invalidate the whole legacy file.
+        auto old = compact;
+        const std::string old_key = "language_shortcut=Ctrl+Space\n";
+        old.replace(old.find(old_key), old_key.size(), "language_shortcut=Ctrl+Shift+Space\n");
+        const auto migrated = owo::config::parse_config(old);
+        if (!migrated.ok || migrated.value.game_mode_enabled ||
+            migrated.value.language_shortcuts != game.game_mode_shortcuts) return 140;
+        game.game_mode_shortcuts = {"Ctrl+Shift+J", "F9"};
+        const auto custom = owo::config::serialize_config(game);
+        const auto roundtrip = owo::config::parse_config(custom);
+        if (!custom.starts_with("schema_version=29\n") || !roundtrip.ok || roundtrip.value != game) return 141;
+        for (const char* key : {"Ctrl+Space", "V", "Ctrl+Z", "Ctrl+Shift"}) {
+            game.game_mode_shortcuts = {key};
+            if (owo::config::validate_config(game).ok) return 142;
+        }
+        game.game_mode_shortcuts = {"Ctrl+Q"};
+        game.game_mode_enabled = false;
+        if (!owo::config::validate_config(game).ok) return 143;
+    }
     for (const bool use_syntax : {false, true}) {
         auto disabled = keypad;
         disabled.syntax_collocation_enabled = use_syntax;
@@ -224,7 +248,7 @@ int main(const int argc, char** argv) {
     changed.model_ranking_enabled = true;
     changed.model_timeout_ms = 80;
     changed.correction_shortcuts = {"Ctrl+Alt+C", "F8"};
-    changed.language_shortcuts = {"Ctrl+Shift+Space"};
+    changed.language_shortcuts = {"Ctrl+Alt+Space"};
     changed.raw_input_shortcut_enabled = false;
     changed.cursor_left_shortcuts = {"Ctrl+Shift+Left"};
     changed.cursor_right_shortcuts = {"Ctrl+Shift+Right"};
@@ -474,6 +498,11 @@ int main(const int argc, char** argv) {
     const auto scheme_defaults = owo::config::parse_scheme_shortcuts("OWO_SCHEME_SHORTCUTS_V1\nraw=Enter\nnext_page=];PageDown\n");
     const auto scheme_override = owo::config::parse_scheme_shortcuts("OWO_SCHEME_SHORTCUTS_V1\nraw=Ctrl+R\n");
     auto live = rotation; live.input_scheme = plugin_scheme.input_scheme;
+    auto plugin_game_overlap = live;
+    if (!scheme_defaults || !owo::config::apply_scheme_shortcuts(plugin_game_overlap, *scheme_defaults,
+        {{"raw", {"Ctrl+Shift+Space"}}}) || !plugin_game_overlap.game_mode_enabled ||
+        plugin_game_overlap.raw_input_shortcuts != plugin_game_overlap.game_mode_shortcuts ||
+        plugin_game_overlap.next_page_shortcuts != std::vector<std::string>{"]", "PageDown"}) return 144;
     if (!scheme_defaults || !scheme_override || !owo::config::apply_scheme_shortcuts(live, *scheme_defaults, *scheme_override) ||
         live.raw_input_shortcuts != std::vector<std::string>{"Ctrl+R"} || live.cursor_left_shortcut_enabled ||
         live.language_shortcuts != rotation.language_shortcuts || live.input_scheme_order != rotation.input_scheme_order) return 95;

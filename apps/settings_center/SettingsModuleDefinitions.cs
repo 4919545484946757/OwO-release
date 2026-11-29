@@ -59,6 +59,8 @@ internal static class SettingsModuleDefinitions
             F(nameof(SettingsSnapshot.LanguageShortcutEnabled), s => s.LanguageShortcutEnabled, (s, v) => s with { LanguageShortcutEnabled = v }, SettingsCapability.LanguageSwitch),
             F(nameof(SettingsSnapshot.LanguageShortcuts), s => s.LanguageShortcuts, (s, v) => s with { LanguageShortcuts = v }, SettingsCapability.LanguageSwitch),
             F(nameof(SettingsSnapshot.InputSchemePickerEnabled), s => s.InputSchemePickerEnabled, (s, v) => s with { InputSchemePickerEnabled = v }, SettingsCapability.LanguageSwitch),
+            F(nameof(SettingsSnapshot.GameModeEnabled), s => s.GameModeEnabled, (s, v) => s with { GameModeEnabled = v }),
+            F(nameof(SettingsSnapshot.GameModeShortcuts), s => s.GameModeShortcuts, (s, v) => s with { GameModeShortcuts = v }),
             F(nameof(SettingsSnapshot.RawInputShortcutEnabled), s => s.RawInputShortcutEnabled, (s, v) => s with { RawInputShortcutEnabled = v }, SettingsCapability.RawCommit),
             F(nameof(SettingsSnapshot.RawInputShortcuts), s => s.RawInputShortcuts, (s, v) => s with { RawInputShortcuts = v }, SettingsCapability.RawCommit),
             F(nameof(SettingsSnapshot.CursorLeftShortcutEnabled), s => s.CursorLeftShortcutEnabled, (s, v) => s with { CursorLeftShortcutEnabled = v }, SettingsCapability.EncodingCursor),

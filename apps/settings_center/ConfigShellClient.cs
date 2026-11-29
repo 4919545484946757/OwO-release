@@ -40,6 +40,9 @@ internal sealed record SettingsSnapshot(string InputScheme,
     public string CandidateFallbackPosition { get; init; } = "bottom-right";
     public string InputSchemeOrder { get; init; } = "";
     public bool InputSchemePickerEnabled { get; init; } = true;
+    internal const string DefaultGameModeShortcut = "Ctrl+Shift+Space";
+    public bool GameModeEnabled { get; init; } = true;
+    public IReadOnlyList<string> GameModeShortcuts { get; init; } = [DefaultGameModeShortcut];
     public string PinyinPreviewLocation { get; init; } = "candidate";
     public bool SeparatorShortcutEnabled { get; init; } = true;
     public IReadOnlyList<string> SeparatorShortcuts { get; init; } = new[] { "Quote" };
@@ -146,6 +149,8 @@ internal sealed class ConfigShellClient
             PinyinPreviewLocation = values.GetValueOrDefault("pinyin_preview_location", "candidate"),
             InputSchemeOrder = values.GetValueOrDefault("input_scheme_order", ""),
             InputSchemePickerEnabled = !values.TryGetValue("input_scheme_picker_enabled", out var picker) || bool.Parse(picker),
+            GameModeEnabled = !values.TryGetValue("game_mode_enabled", out var game) || bool.Parse(game),
+            GameModeShortcuts = SplitShortcuts(values.GetValueOrDefault("game_mode_shortcut", SettingsSnapshot.DefaultGameModeShortcut)),
             SeparatorShortcutEnabled = bool.Parse(values["separator_shortcut_enabled"]),
             SeparatorShortcuts = SplitShortcuts(values["separator_shortcut"]),
             SelectionAssistantShortcuts = SplitShortcuts(values.GetValueOrDefault("selection_assistant_shortcut", "V"))
@@ -204,7 +209,9 @@ internal sealed class ConfigShellClient
                   value.CandidateFallbackPosition,
                   value.StanzaBoundaryComparisonEnabled.ToString().ToLowerInvariant(),
                   value.StanzaEnabled.ToString().ToLowerInvariant(),
-                  JoinShortcuts(value.SelectionAssistantShortcuts)], cancellationToken);
+                  JoinShortcuts(value.SelectionAssistantShortcuts),
+                  value.GameModeEnabled.ToString().ToLowerInvariant(),
+                  JoinShortcuts(value.GameModeShortcuts)], cancellationToken);
 
     private static string[] SplitShortcuts(string value) =>
         value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

@@ -94,6 +94,7 @@ public sealed partial class MainPage : Page
         Status.Closed += (_, _) => _statusExpiry.Stop();
         SetShortcutBindings("correction", ["Ctrl+Q"]);
         SetShortcutBindings("language", ["Ctrl+Space"]);
+        SetShortcutBindings("game", [SettingsSnapshot.DefaultGameModeShortcut]);
         SetShortcutBindings("raw", ["Enter"]);
         SetShortcutBindings("separator", ["Quote"]);
         SetShortcutBindings("cursor-left", ["Left"]);

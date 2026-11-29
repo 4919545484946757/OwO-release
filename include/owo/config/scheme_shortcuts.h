@@ -73,7 +73,13 @@ inline bool apply_scheme_shortcuts(AppConfig& config, const SchemeShortcuts& def
         scoped.*action.enabled = !keys.empty();
     }
     auto order = std::move(scoped.input_scheme_order); // live scheme need not be the default
+    // A plugin can already own the scene chord outside a game. It is
+    // shadowed only *inside* that foreground game, by the TSF scene router.
+    // Do not discard the plugin's entire map or disable the scene gesture.
+    const bool game_mode = scoped.game_mode_enabled;
+    scoped.game_mode_enabled = false;
     if (!validate_config(scoped).ok) return false; // includes global scheme-switch collision
+    scoped.game_mode_enabled = game_mode;
     scoped.input_scheme_order = std::move(order);
     config = std::move(scoped);
     return true;

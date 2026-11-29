@@ -177,6 +177,25 @@ bool replace_file(const std::filesystem::path& temporary, const std::filesystem:
 #endif
 }
 
+bool game_shortcut_occupied(const AppConfig& value, std::string_view key) {
+    const auto has = [key](bool enabled, const auto& keys) {
+        return enabled && std::ranges::find(keys, key) != keys.end();
+    };
+    return has(value.language_shortcut_enabled, value.language_shortcuts) ||
+        has(value.correction_shortcut_enabled, value.correction_shortcuts) ||
+        has(value.raw_input_shortcut_enabled, value.raw_input_shortcuts) ||
+        has(value.previous_page_shortcut_enabled, value.previous_page_shortcuts) ||
+        has(value.next_page_shortcut_enabled, value.next_page_shortcuts) ||
+        has(value.expanded_previous_page_shortcut_enabled, value.expanded_previous_page_shortcuts) ||
+        has(value.expanded_next_page_shortcut_enabled, value.expanded_next_page_shortcuts) ||
+        has(value.cursor_left_shortcut_enabled, value.cursor_left_shortcuts) ||
+        has(value.cursor_right_shortcut_enabled, value.cursor_right_shortcuts) ||
+        has(value.separator_shortcut_enabled, value.separator_shortcuts) ||
+        has(value.punctuation_shortcut_enabled, value.punctuation_shortcuts) ||
+        has(value.text_navigation_shortcut_enabled, value.text_navigation_shortcuts) ||
+        has(true, value.selection_assistant_shortcuts);
+}
+
 }  // namespace
 
 bool is_plugin_input_scheme(std::string_view value) noexcept {
@@ -283,6 +302,17 @@ ConfigValidationResult validate_config(const AppConfig& value) {
         return {false, "shortcut list must contain canonical key or modifier combinations"};
     if (!valid_list(true, value.selection_assistant_shortcuts))
         return {false, "selection assistant shortcut requires a canonical primary key"};
+    if (!valid_list(value.game_mode_enabled, value.game_mode_shortcuts))
+        return {false, "game mode shortcut requires a canonical key combination"};
+    std::set<std::string_view> game_shortcuts;
+    for (std::string_view key : value.game_mode_shortcuts) {
+        const auto primary = key.substr(key.rfind('+') + 1);
+        if (!valid_primary_shortcut_key(primary) || primary.starts_with("F0") ||
+            key == "Ctrl+Z" || !game_shortcuts.insert(key).second)
+            return {false, "game mode shortcuts must be unique and contain a non-modifier primary key other than Undo"};
+        if (value.game_mode_enabled && game_shortcut_occupied(value, key))
+            return {false, "game mode shortcut conflicts with an enabled input shortcut"};
+    }
     std::set<std::string_view> selection_shortcuts;
     for (const std::string_view shortcut : value.selection_assistant_shortcuts) {
         const auto separator = shortcut.rfind('+');
@@ -408,7 +438,8 @@ ConfigParseResult parse_config(const std::string_view utf8) {
                                (version >= 19 ? 1 : 0) + (version >= 20 ? 1 : 0) +
                                (version >= 21 ? 1 : 0) + (version >= 22 ? 1 : 0) +
                                (version >= 23 ? 1 : 0) + (version >= 24 ? 1 : 0) + (version >= 25 ? 1 : 0) +
-                               (version >= 26 ? 1 : 0) + (version >= 27 ? 1 : 0) + (version >= 28 ? 1 : 0);
+                               (version >= 26 ? 1 : 0) + (version >= 27 ? 1 : 0) + (version >= 28 ? 1 : 0) +
+                               (version >= 29 ? 2 : 0);
     if (fields.size() != expected_size)
         return {false, {}, "configuration fields are missing or unknown"};
     for (const auto key : base_required)
@@ -481,6 +512,10 @@ ConfigParseResult parse_config(const std::string_view utf8) {
     if (version >= 28 && (!fields.contains("selection_assistant_shortcut") ||
         !parse_shortcut_list(fields["selection_assistant_shortcut"], value.selection_assistant_shortcuts)))
         return {false, {}, "selection_assistant_shortcut is missing or invalid"};
+    if (version >= 29 && (!fields.contains("game_mode_enabled") || !fields.contains("game_mode_shortcut") ||
+        !parse_bool(fields["game_mode_enabled"], value.game_mode_enabled) ||
+        !parse_shortcut_list(fields["game_mode_shortcut"], value.game_mode_shortcuts)))
+        return {false, {}, "game mode settings are missing or invalid"};
     if (version >= 19) {
         if (!fields.contains("pinyin_preview_location"))
             return {false, {}, "pinyin_preview_location is missing"};
@@ -654,6 +689,8 @@ ConfigParseResult parse_config(const std::string_view utf8) {
                 value.separator_shortcut_enabled = false;
         }
     }
+    if (version < 29 && game_shortcut_occupied(value, kDefaultGameModeShortcut))
+        value.game_mode_enabled = false;  // An existing binding takes priority on upgrade.
     if (version < 17) {
         auto legacy = value;
         legacy.expanded_previous_page_shortcut_enabled = false;
@@ -671,7 +708,9 @@ std::string serialize_config(const AppConfig& value) {
     if (!validate_config(value).ok) return {};
     const bool custom_selection_shortcut = value.selection_assistant_shortcuts.size() != 1 ||
         value.selection_assistant_shortcuts.front() != "V";
-    const auto version = custom_selection_shortcut ? 28U : value.stanza_enabled ? 27U :
+    const bool custom_game_mode = !value.game_mode_enabled || value.game_mode_shortcuts.size() != 1 ||
+        value.game_mode_shortcuts.front() != kDefaultGameModeShortcut;
+    const auto version = custom_game_mode ? 29U : custom_selection_shortcut ? 28U : value.stanza_enabled ? 27U :
         !value.stanza_boundary_comparison_enabled ? 26U :
         value.candidate_fallback_position != "bottom-right" ? 25U :
         !value.candidate_undo_enabled ? 24U : value.syntax_collocation_enabled ? 23U : value.candidate_selection_numpad ? 22U :
@@ -691,6 +730,8 @@ std::string serialize_config(const AppConfig& value) {
                (value.stanza_boundary_comparison_enabled ? "true" : "false") : "") +
            (version >= 27 ? std::string("\nstanza_enabled=") + (value.stanza_enabled ? "true" : "false") : "") +
            (version >= 28 ? "\nselection_assistant_shortcut=" + serialize_shortcut_list(value.selection_assistant_shortcuts) : "") +
+           (version >= 29 ? std::string("\ngame_mode_enabled=") + (value.game_mode_enabled ? "true" : "false") +
+               "\ngame_mode_shortcut=" + serialize_shortcut_list(value.game_mode_shortcuts) : "") +
            "\ncandidate_page_size=" + std::to_string(value.candidate_page_size) +
            "\ncandidate_wrap_length=" + std::to_string(value.candidate_wrap_length) +
            "\npinyin_preview_location=" + value.pinyin_preview_location +

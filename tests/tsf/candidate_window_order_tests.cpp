@@ -52,7 +52,9 @@ int main() {
     const HWND host = create();
     const HWND candidate = create();
     const HWND shadow = create();
-    bool passed = host && candidate && shadow;
+    const HWND notice = CreateWindowExW(game_notice_style, L"STATIC", L"OwO game HUD test", WS_POPUP,
+        -30000, -30000, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    bool passed = host && candidate && shadow && notice;
     if (passed) {
         ShowWindow(host, SW_SHOWNOACTIVATE);
         ShowWindow(candidate, SW_SHOWNOACTIVATE);
@@ -73,10 +75,27 @@ int main() {
         passed = owo::tsf::candidate_needs_raise(candidate, host) && passed;
         passed = owo::tsf::raise_candidate_windows(candidate, shadow) && passed;
         passed = !owo::tsf::candidate_needs_raise(candidate, host) && passed;
+        // Updating a notice must not change its order relative to the game,
+        // nor transfer foreground or capture.
+        constexpr DWORD passive = WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        const bool passive_style = (GetWindowLongPtrW(notice, GWL_EXSTYLE) & passive) == passive;
+        const bool alpha = SetLayeredWindowAttributes(notice, 0, 255, LWA_ALPHA) != FALSE;
+        SetWindowPos(notice, HWND_TOPMOST, -30000, -30000, 1, 1, overlay_show_flags(true));
+        SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        const HWND capture = GetCapture();
+        const bool previous_order = candidate_needs_raise(notice, host);
+        const bool redraw = SetWindowPos(notice, HWND_TOPMOST, -30000, -30000, 1, 1, overlay_show_flags(true)) != FALSE;
+        const bool order = candidate_needs_raise(notice, host) == previous_order;
+        if (!passive_style || !alpha || !redraw || !order || GetCapture() != capture) {
+            std::cerr << "Game HUD: passive=" << passive_style << " layered=" << alpha
+                      << " redraw=" << redraw << " unchanged order=" << order << '\n';
+            passed = false;
+        }
         passed = GetForegroundWindow() == foreground && passed;
     }
     if (candidate) DestroyWindow(candidate);
     if (shadow) DestroyWindow(shadow);
+    if (notice) DestroyWindow(notice);
     if (host) DestroyWindow(host);
     std::cout << (passed ? "Candidate Z-order checks passed\n" : "Candidate Z-order checks failed\n");
     return passed ? 0 : 1;

@@ -5,6 +5,15 @@
 
 namespace owo::tsf {
 
+inline constexpr DWORD game_notice_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+
+// Showing a HUD must neither activate the surface nor reorder a game/owner.
+// Don't promote an overlay every frame in a compositor-managed game.
+inline constexpr UINT overlay_show_flags(bool game) noexcept {
+    return SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | (game ? SWP_NOZORDER : 0);
+}
+
 // An owned popup follows its input host, but must never activate that host.
 inline void bind_candidate_owner(HWND candidate, HWND shadow, HWND host) noexcept {
     if (!host || host == candidate || host == shadow) return;

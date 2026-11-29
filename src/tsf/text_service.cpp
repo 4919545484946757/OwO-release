@@ -104,12 +104,15 @@ constexpr UINT kCandidateUndoLifetimeMs = 10'000;
 constexpr UINT kCandidateUndoProbeMs = 20;
 constexpr UINT kCandidateUndoWaitMs = 800;
 constexpr UINT_PTR kSchemePickerTimer = 0x4f5a;
+constexpr UINT_PTR kGameSceneNoticeTimer = 0x4f61;
 constexpr UINT_PTR kCandidatePositionTimer = 0x4f5b;
 constexpr UINT_PTR kPinyinCursorHoldTimer = 0x4f5c;
 constexpr UINT kPinyinCursorHoldPollMs = 15;
 constexpr UINT kCandidatePlacementChanged = WM_APP + 10;
 constexpr UINT kCandidatePlacementReflow = WM_APP + 11;
 constexpr UINT kFocusedEditPrefetch = WM_APP + 12;
+constexpr UINT kGameSceneGesture = WM_APP + 13;
+constexpr UINT_PTR kGameForegroundTimer = 0x4f60;
 constexpr ULONGLONG kCandidateAnchorGraceMs = 280;
 constexpr UINT kPluginCommitReady = WM_APP + 6;
 constexpr UINT kInlinePreeditChanged = WM_APP + 7;
@@ -559,6 +562,26 @@ bool command_modifier_down() noexcept {
            key_down(VK_RWIN);
 }
 
+GUID game_binding_guid(UINT vk) noexcept {
+    // TSF only supplies the GUID, not the triggering key. Multiple rebindings
+    // therefore need to identify the primary key without sampling modifiers
+    // which might already have been released by the time of the callback.
+    auto guid = kGameScenePreservedKeyGuid;
+    guid.Data2 ^= static_cast<unsigned short>(vk);
+    return guid;
+}
+
+bool owns_foreground_keyboard_thread(HWND foreground) noexcept {
+    if (!foreground || foreground != GetForegroundWindow()) return false;
+    DWORD pid{};
+    const auto thread = GetWindowThreadProcessId(foreground, &pid);
+    if (pid != GetCurrentProcessId()) return false;
+    if (thread == GetCurrentThreadId()) return true;
+    GUITHREADINFO gui{sizeof gui};
+    return GetGUIThreadInfo(thread, &gui) && gui.hwndFocus &&
+        GetWindowThreadProcessId(gui.hwndFocus, nullptr) == GetCurrentThreadId();
+}
+
 std::chrono::milliseconds candidate_request_timeout(const std::size_t input_length) {
     const auto length_allowance = std::chrono::milliseconds(input_length * 5);
     return std::min(kCandidateRequestBaseTimeout + length_allowance,
@@ -858,7 +881,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetTooltipString(BSTR* text) override {
         if (text == nullptr) return E_INVALIDARG;
         std::wstring name = L"OwO 纯净键盘";
-        if (owner_ && owner_->chinese_mode_) {
+        if (owner_ && !owner_->game_operation() && owner_->chinese_mode_) {
             const auto& id = owner_->shortcut_config_.input_scheme;
             name = id == "full_pinyin" ? L"OwO 全拼" : id == "exact_code" ? L"OwO 精确编码"
                 : !owner_->scheme_plugin_label_.empty() ? wide_from_utf8(owner_->scheme_plugin_label_)
@@ -877,7 +900,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnMenuSelect(UINT) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE GetIcon(HICON* icon) override {
         if (icon == nullptr) return E_INVALIDARG;
-        *icon = create_mode_icon(mode_glyph(), owner_ ? owner_->scheme_plugin_icon_ : std::nullopt);
+        *icon = create_mode_icon(mode_glyph(), owner_ && !owner_->game_operation() ? owner_->scheme_plugin_icon_ : std::nullopt);
         return *icon == nullptr ? E_OUTOFMEMORY : S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetText(BSTR* text) override {
@@ -909,7 +932,7 @@ public:
     }
 
     const wchar_t* mode_glyph() const noexcept {
-        if (!owner_ || !owner_->chinese_mode_) return L"键";
+        if (!owner_ || owner_->game_operation() || !owner_->chinese_mode_) return L"键";
         return owner_->scheme_word_typing_ ? L"A" : L"中";
     }
 
@@ -1041,6 +1064,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* thread_manager,
     thread_manager_ = thread_manager;
     thread_manager_->AddRef();
     client_id_ = client_id;
+    game_keyboard_focus_ = foreground_focus_ = true;
 
     ITfKeystrokeMgr* keystroke_manager = nullptr;
     HRESULT result = thread_manager_->QueryInterface(IID_PPV_ARGS(&keystroke_manager));
@@ -1084,6 +1108,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* thread_manager,
     keyboard_hook_ = SetWindowsHookExW(WH_KEYBOARD, keyboard_hook_proc, nullptr,
                                        GetCurrentThreadId());
     activation_trace("SCHEME_KEYBOARD_HOOK", keyboard_hook_ ? S_OK : HRESULT_FROM_WIN32(GetLastError()));
+    refresh_game_scene(true);
     sync_scheme_keyboard_hook();
     worker_ = std::jthread([this](const std::stop_token token) { worker_loop(token); });
     try {context_verifier_=std::make_unique<compatibility::UiaTextVerifier>();}
@@ -1094,6 +1119,10 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* thread_manager,
 }
 
 HRESULT TextService::Deactivate() { activation_trace("Deactivate");
+    game_keyboard_focus_ = foreground_focus_ = false;
+    set_game_foreground(nullptr);
+    game_detector_.invalidate();
+    game_probe_running_ = false; // destroying the message HWND retires its timer
     clear_candidate_undo();
     if(compatibility::current_text_verifier==context_verifier_.get())compatibility::current_text_verifier=nullptr;
     context_verifier_.reset();
@@ -1154,9 +1183,10 @@ HRESULT TextService::Deactivate() { activation_trace("Deactivate");
 
 HRESULT TextService::OnSetFocus(const BOOL foreground) {
     const bool had_focus = foreground_focus_;
-    foreground_focus_ = foreground != FALSE;
+    game_keyboard_focus_ = foreground_focus_ = foreground != FALSE;
     if(context_verifier_)context_verifier_->invalidate();
     if (!foreground_focus_) {
+        set_game_foreground(nullptr);
         clear_candidate_undo();
         stop_scheme_keyboard_hook();
         language_space_key_suppressed_ = false;
@@ -1170,6 +1200,7 @@ HRESULT TextService::OnSetFocus(const BOOL foreground) {
         recent_agent_context_.clear();
         agent_context_id_.clear();
     } else {
+        refresh_game_scene(true);
         sync_scheme_keyboard_hook();
         if (!had_focus) rotate_agent_context();
         queue_focused_edit_prefetch();
@@ -1217,6 +1248,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* document_manager,
         rotate_agent_context();
     }
     foreground_focus_ = document_manager != nullptr;
+    refresh_game_scene(true);
     sync_scheme_keyboard_hook();
     if(context_verifier_)context_verifier_->invalidate();
     queue_focused_edit_prefetch();
@@ -1257,7 +1289,8 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
 }
 
 HRESULT TextService::OnSetThreadFocus() {
-    foreground_focus_ = true;
+    game_keyboard_focus_ = foreground_focus_ = true;
+    refresh_game_scene(true);
     sync_scheme_keyboard_hook();
     if (agent_context_id_.empty()) rotate_agent_context();
     queue_focused_edit_prefetch();
@@ -1266,6 +1299,8 @@ HRESULT TextService::OnSetThreadFocus() {
 }
 
 HRESULT TextService::OnKillThreadFocus() {
+    game_keyboard_focus_ = false;
+    set_game_foreground(nullptr);
     stop_scheme_keyboard_hook();
     cancel_scheme_picker();
     if(context_verifier_)context_verifier_->invalidate();
@@ -1287,7 +1322,7 @@ HRESULT TextService::OnChange(REFGUID guid) {
     if (!mode.has_value()) return S_OK;
     // A legacy IME toggle may arrive while the keyboard gesture is already
     // owned by the picker. Do not run a second, out-of-order mode switch.
-    if (scheme_picker_.showing() || scheme_physical_space_captured_) return S_OK;
+    if (game_operation() || game_gesture_key_ || scheme_picker_.showing() || scheme_physical_space_captured_) return S_OK;
     system_keyboard_closed_ = !*mode;
     if (*mode == chinese_mode_) return S_OK;
 
@@ -1366,10 +1401,127 @@ bool TextService::should_eat_key(const WPARAM key) const noexcept {
     return slot && (candidate_request_pending_ || candidate_shortcut_index(*slot).has_value());
 }
 
+void TextService::refresh_game_scene(bool force) {
+    if (!thread_manager_ || game_scene_transition_) return;
+    // A borderless/windowed transition often keeps the exact same focused TSF
+    // document. Poll only its foreground input thread; no system-wide watcher.
+    const bool observe = game_keyboard_focus_ && shortcut_config_.game_mode_enabled &&
+        owns_foreground_keyboard_thread(GetForegroundWindow());
+    if (message_window_ && observe != game_probe_running_) {
+        if (observe) game_probe_running_ = SetTimer(message_window_, kGameForegroundTimer, 500, nullptr) != 0;
+        else { KillTimer(message_window_, kGameForegroundTimer); game_probe_running_ = false; }
+    }
+    const auto game = observe ? game_detector_.foreground_game(force) : nullptr;
+    if (!observe) game_detector_.invalidate();
+    const bool same = game && game == game_foreground_;
+    set_game_foreground(game);
+    const bool blocked = game_overlays_blocked();
+    if (same && blocked != game_overlay_was_blocked_) {
+        if (blocked) { hide_game_scene_notice(); cancel_scheme_picker(); }
+        else if (GetTickCount64() < game_notice_until_) show_game_scene_notice(game_input_scene_, game);
+        if (has_composition()) update_candidate_window();
+    }
+    game_overlay_was_blocked_ = blocked;
+}
+
+void TextService::set_game_foreground(HWND game) {
+    if (game_scene_transition_ || game_foreground_ == game) return;
+    game_scene_transition_ = true;
+    struct EndTransition { bool& flag; ~EndTransition() { flag = false; } } transition{game_scene_transition_};
+    const bool leaving = game_scene_active();
+    ++game_session_epoch_;
+    game_notice_until_ = game ? GetTickCount64() + 1800 : 0;
+    game_config_check_after_ = 0;
+    game_foreground_ = nullptr;
+    game_input_scene_ = false;
+    game_gesture_key_ = 0;
+    language_space_key_suppressed_ = false;
+    scheme_picker_escape_suppressed_ = false;
+    alt_code_numpad_down_mask_ = 0;
+    hide_game_scene_notice();
+    if (is_agent_mode()) cancel_agent_session();
+    clear_composition();
+    clear_candidate_undo();
+    recent_language_context_.clear();
+    recent_language_input_.clear();
+    if (leaving) {
+        // Restore even if the user cycled schemes in game chat. Never write a
+        // game preference to the on-disk configuration or the TSF compartment.
+        const auto& order = shortcut_config_.input_scheme_order;
+        if (shortcut_config_.input_scheme != before_game_scheme_ &&
+            (before_game_scheme_ == "english" || order.empty() ||
+             std::ranges::find(order, before_game_scheme_) != order.end()) &&
+            (!config::is_plugin_input_scheme(before_game_scheme_) || usable_scheme_plugin(before_game_scheme_).ok))
+            activate_input_scheme(before_game_scheme_);
+        last_composing_scheme_ = std::move(before_game_last_composing_);
+        system_keyboard_closed_ = before_game_keyboard_closed_;
+        before_game_scheme_.clear();
+    }
+    if (game) {
+        before_game_scheme_ = shortcut_config_.input_scheme;
+        before_game_last_composing_ = last_composing_scheme_;
+        before_game_keyboard_closed_ = system_keyboard_closed_;
+        game_foreground_ = game;
+    }
+    // Gameplay is a transient, literal-keyboard override. The underlying input
+    // scheme stays intact (including a plugin) until the user changes it in chat.
+    sync_preserved_language_key();
+    sync_scheme_keyboard_hook();
+    update_language_bar();
+    if (game) show_game_scene_notice(false, game);
+}
+
+void TextService::toggle_game_scene(HWND expected) {
+    if (!expected || expected != game_foreground_) return;
+    if (is_agent_mode()) cancel_agent_session();
+    clear_composition(); // never type an unfinished chat message into gameplay
+    clear_candidate_undo();
+    language_space_key_suppressed_ = false;
+    scheme_picker_escape_suppressed_ = false;
+    alt_code_numpad_down_mask_ = 0;
+    game_input_scene_ = !game_input_scene_;
+    game_notice_until_ = GetTickCount64() + 1800;
+    sync_preserved_language_key();
+    update_language_bar();
+    if (game_input_scene_) queue_focused_edit_prefetch();
+    show_game_scene_notice(game_input_scene_, expected);
+}
+
+std::optional<bool> TextService::route_game_key(WPARAM key, LPARAM flags, bool released, bool test_only) {
+    if (!game_scene_active()) return {};
+    if (game_gesture_key_) {
+        if (key != game_gesture_key_) return false; // held gesture never cascades to an ordinary shortcut
+        if (released && !test_only) game_gesture_key_ = 0;
+        return true; // including auto-repeat and key-up after either modifier is released
+    }
+    // The hot path for movement keys does not parse binding strings, allocate,
+    // inspect edit metadata or invoke any plugin.
+    const auto matches = [&] {
+        for (const auto& chord : game_chords_) {
+            if (chord.uVKey != key || key_down(VK_LWIN) || key_down(VK_RWIN)) continue;
+            const UINT modifiers = (key_down(VK_CONTROL) ? TF_MOD_CONTROL : 0U) |
+                (key_down(VK_SHIFT) ? TF_MOD_SHIFT : 0U) | (key_down(VK_MENU) ? TF_MOD_ALT : 0U);
+            if (modifiers == chord.uModifiers) return true;
+        }
+        return false;
+    };
+    if (!released && matches()) {
+        if (!test_only && !(static_cast<ULONG_PTR>(flags) & (1ULL << 30))) {
+            game_gesture_key_ = key;
+            toggle_game_scene(game_foreground_);
+        }
+        return true;
+    }
+    if (game_operation()) return false;
+    return {};
+}
+
 HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnTestKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
+    if (!game_operation()) refresh_shortcut_config();
+    refresh_game_scene();
+    if (auto claim = route_game_key(key, flags, false, true)) { *eaten = *claim; return S_OK; }
     observe_pinyin_cursor_hold_key(key, flags);
-    refresh_shortcut_config();
     if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     if (!scheme_keyboard_hook_ && (is_control_key(key) || key == VK_SPACE)) sync_scheme_keyboard_hook();
     if (key == VK_SPACE) activation_trace("SCHEME_SPACE_TSF_TEST", scheme_picker_shortcut(key) ? S_OK : S_FALSE, context);
@@ -1391,6 +1543,9 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM flags
 
 HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyDown", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
+    if (!game_operation()) refresh_shortcut_config();
+    refresh_game_scene();
+    if (auto claim = route_game_key(key, flags, false, false)) { *eaten = *claim; return S_OK; }
     observe_pinyin_cursor_hold_key(key, flags);
     struct InputTimingReset {
         std::uint64_t& value; std::uint64_t previous;
@@ -1398,7 +1553,6 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
     } timing_reset{diagnostic_input_started_us_, diagnostic_input_started_us_};
     diagnostic_input_started_us_ = diagnostics::CandidateTiming::instance().active()
         ? diagnostics::timing_now_us() : 0;
-    refresh_shortcut_config();
     if (observe_candidate_undo_key(context, key, flags)) { *eaten = FALSE; return S_OK; }
     if (!scheme_keyboard_hook_ && (is_control_key(key) || key == VK_SPACE)) sync_scheme_keyboard_hook();
     if (key == VK_SPACE && (key_down(VK_LWIN) || key_down(VK_RWIN))) {
@@ -1760,16 +1914,18 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BO
     return S_OK;
 }
 
-HRESULT TextService::OnTestKeyUp(ITfContext*, const WPARAM key, LPARAM, BOOL* eaten) {
+HRESULT TextService::OnTestKeyUp(ITfContext*, const WPARAM key, LPARAM flags, BOOL* eaten) {
     if (eaten == nullptr) return E_POINTER;
+    if (auto claim = route_game_key(key, flags, true, true)) { *eaten = *claim; return S_OK; }
     if (key == pinyin_cursor_hold_key()) cancel_pinyin_cursor_hold();
     *eaten = ((is_alt_key(key) && alt_code_preview_active_) ||
               (key == VK_SPACE && scheme_picker_.space_latched())) ? TRUE : FALSE;
     return S_OK;
 }
 
-HRESULT TextService::OnKeyUp(ITfContext* context, const WPARAM key, LPARAM, BOOL* eaten) { activation_trace("OnKeyUp", S_OK, context);
+HRESULT TextService::OnKeyUp(ITfContext* context, const WPARAM key, LPARAM flags, BOOL* eaten) { activation_trace("OnKeyUp", S_OK, context);
     if (eaten == nullptr) return E_POINTER;
+    if (auto claim = route_game_key(key, flags, true, false)) { *eaten = *claim; return S_OK; }
     if (key == pinyin_cursor_hold_key()) cancel_pinyin_cursor_hold();
     if (key == VK_SPACE) {
         *eaten = scheme_picker_.space_latched() ? TRUE : FALSE;
@@ -1795,6 +1951,19 @@ HRESULT TextService::OnKeyUp(ITfContext* context, const WPARAM key, LPARAM, BOOL
 HRESULT TextService::OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eaten) {
     if (eaten == nullptr) return E_POINTER;
     refresh_shortcut_config();
+    refresh_game_scene();
+    if (game_scene_active()) for (const auto& chord : game_chords_) {
+        if (IsEqualGUID(guid, game_binding_guid(chord.uVKey))) {
+            if (key_down(VK_LWIN) || key_down(VK_RWIN)) { *eaten = FALSE; return S_OK; }
+            *eaten = TRUE;
+            if (!game_gesture_key_) {
+                game_gesture_key_ = chord.uVKey;
+                toggle_game_scene(game_foreground_);
+            }
+            return S_OK;
+        }
+    }
+    if (game_operation() || game_gesture_key_) { *eaten = FALSE; return S_OK; }
     if (IsEqualGUID(guid, kSchemePickerPreservedKeyGuid)) {
         activation_trace("SCHEME_PICKER_PRESERVED_KEY", S_OK, context);
         *eaten = scheme_picker_binding_enabled() && !key_down(VK_LWIN) && !key_down(VK_RWIN) ? TRUE : FALSE;
@@ -1864,6 +2033,7 @@ void TextService::destroy_windows() noexcept {
     focused_edit_prefetch_queued_ = false;
     cancel_pinyin_cursor_hold();
     cancel_scheme_picker();
+    hide_game_scene_notice();
     if (scheme_picker_window_) DestroyWindow(std::exchange(scheme_picker_window_, nullptr));
     discard_rendering();
     if (candidate_window_ != nullptr) DestroyWindow(candidate_window_);
@@ -2269,7 +2439,8 @@ SIZE TextService::desired_candidate_window_size() const {
 }
 
 bool TextService::prepare_blurred_candidate_background() noexcept {
-    if (!candidate_theme_.background_blur_enabled || layered_surface_pixels_ == nullptr ||
+    // Don't read back a full-screen game's framebuffer to produce a decorative blur.
+    if (game_scene_active() || !candidate_theme_.background_blur_enabled || layered_surface_pixels_ == nullptr ||
         layered_surface_dc_ == nullptr || layered_surface_size_.cx <= 0 ||
         layered_surface_size_.cy <= 0 || candidate_window_ == nullptr)
         return false;
@@ -2506,6 +2677,8 @@ bool TextService::prepare_blurred_candidate_background() noexcept {
 
 bool TextService::present_candidate_surface() noexcept {
     if (candidate_window_ == nullptr || layered_surface_dc_ == nullptr) return false;
+    if (game_scene_active() && (game_operation() || game_overlays_blocked() ||
+            GetForegroundWindow() != game_foreground_)) return false;
     POINT destination = candidate_present_position_;
     if (!candidate_present_geometry_valid_) {
         RECT window_bounds{};
@@ -2535,8 +2708,7 @@ bool TextService::present_candidate_surface() noexcept {
     const HWND host = GetForegroundWindow();
     if (foreground_focus_) bind_candidate_owner(candidate_window_, candidate_shadow_window_, host);
     const bool shown = SetWindowPos(candidate_window_, HWND_TOPMOST, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
-                            SWP_NOOWNERZORDER | SWP_SHOWWINDOW) != FALSE;
+                        SWP_NOMOVE | SWP_NOSIZE | overlay_show_flags(game_scene_active())) != FALSE;
     if (shown && message_window_ && !candidate_order_timer_)
         candidate_order_timer_ = SetTimer(message_window_, kCandidateWindowOrderTimer, 100, nullptr) != 0;
     return shown;
@@ -2557,8 +2729,12 @@ void TextService::maintain_candidate_window_order() {
         hide_candidate_windows();
         return;
     }
+    if (game_overlays_blocked() || game_operation()) {
+        hide_candidate_windows(false); // retain the host's UILess presentation, if any
+        return;
+    }
     bind_candidate_owner(candidate_window_, candidate_shadow_window_, host);
-    if (candidate_needs_raise(candidate_window_, host)) {
+    if (!game_scene_active() && candidate_needs_raise(candidate_window_, host)) {
         raise_candidate_windows(candidate_window_, candidate_shadow_window_);
     }
     MONITORINFO info{sizeof(info)};
@@ -2574,7 +2750,7 @@ void TextService::maintain_candidate_window_order() {
 }
 
 void TextService::update_candidate_shadow() noexcept {
-    if (candidate_shadow_window_ == nullptr || candidate_window_ == nullptr ||
+    if (game_scene_active() || candidate_shadow_window_ == nullptr || candidate_window_ == nullptr ||
         !candidate_theme_.shadow_enabled || candidate_theme_.shadow.opacity <= 0.0F ||
         !IsWindowVisible(candidate_window_)) {
         if (candidate_shadow_window_ != nullptr) ShowWindow(candidate_shadow_window_, SW_HIDE);
@@ -2767,6 +2943,7 @@ void TextService::hide_candidate_windows(bool retire_ui) noexcept {
 
 bool TextService::render_candidate_window() {
     hit_regions_.clear();
+    if (game_operation() || game_overlays_blocked()) return false;
     SIZE surface_size = candidate_present_size_;
     if (!candidate_present_geometry_valid_) {
         RECT bounds{};
@@ -3545,9 +3722,24 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
         service->handle_agent_result(reinterpret_cast<AgentResult*>(lparam));
         return 0;
     }
+    if (message == WM_TIMER && wparam == kGameForegroundTimer && service && window == service->message_window_) {
+        // Some hosts deliver only a preserved key, not the TSF key-up.
+        if (service->game_gesture_key_ && !(GetAsyncKeyState(static_cast<int>(service->game_gesture_key_)) & 0x8000))
+            service->game_gesture_key_ = 0;
+        service->poll_game_config_change();
+        service->refresh_game_scene();
+        return 0;
+    }
+    if (message == kGameSceneGesture && service && window == service->message_window_) {
+        service->refresh_game_scene();
+        const auto game = reinterpret_cast<HWND>(lparam);
+        if (service->game_session_epoch_ == wparam && GetForegroundWindow() == game)
+            service->toggle_game_scene(game);
+        return 0;
+    }
     if (message == kLanguageShortcutPressed && service != nullptr) {
         const auto foreground = reinterpret_cast<HWND>(lparam);
-        if (!service->has_scheme_keyboard_focus(foreground)) return 0;
+        if (!service->has_scheme_keyboard_focus(foreground) || service->game_operation() || service->game_gesture_key_) return 0;
         if (wparam & kSchemeEarlyGesture) {
             activation_trace("SCHEME_EARLY_SPACE");
             service->refresh_shortcut_config();
@@ -3568,11 +3760,22 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
         return 0;
     }
     if (message == kAltCodeDigitPressed && service != nullptr) {
-        service->append_alt_code_digit(static_cast<unsigned>(wparam));
+        if (!service->game_operation() && !service->game_gesture_key_) service->append_alt_code_digit(static_cast<unsigned>(wparam));
         return 0;
     }
     if (message == kAltCodeFinished && service != nullptr) {
-        service->commit_alt_code_preview_from_window();
+        if (!service->game_operation() && !service->game_gesture_key_) service->commit_alt_code_preview_from_window();
+        return 0;
+    }
+    if (service && service->game_scene_active() &&
+        (window == service->candidate_window_ || window == service->scheme_picker_window_) &&
+        (message == WM_NCHITTEST || message == WM_MOUSEACTIVATE ||
+         (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST)) &&
+        (service->game_operation() || service->game_overlays_blocked() ||
+         GetForegroundWindow() != service->game_foreground_)) {
+        // A queued click must not select into a different editor after Alt+Tab.
+        if (message == WM_NCHITTEST) return HTTRANSPARENT;
+        if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATEANDEAT;
         return 0;
     }
     if (service && window == service->scheme_picker_window_) {
@@ -3600,6 +3803,26 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
             return 0;
         }
         if (message == WM_CANCELMODE) { service->cancel_scheme_picker(); return 0; }
+    }
+    if (service && window == service->game_scene_notice_) {
+        if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (message == WM_NCHITTEST) return HTTRANSPARENT;
+        if (message == WM_ERASEBKGND) return 1;
+        if (message == WM_PAINT) {
+            PAINTSTRUCT paint{};
+            auto dc = BeginPaint(window, &paint);
+            service->draw_scheme_picker(dc, true);
+            EndPaint(window, &paint);
+            return 0;
+        }
+        if ((message == WM_TIMER && wparam == kGameSceneNoticeTimer) || message == WM_DISPLAYCHANGE) {
+            service->hide_game_scene_notice();
+            return 0;
+        }
+        if (message == WM_NCDESTROY) {
+            service->game_scene_notice_ = nullptr;
+            service->game_scene_notice_host_ = nullptr;
+        }
     }
     if (message == WM_NCHITTEST && service != nullptr &&
         window == service->candidate_shadow_window_) return HTTRANSPARENT;
@@ -3685,6 +3908,7 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
     if (message == WM_MOUSELEAVE && service != nullptr &&
         window == service->candidate_window_) {
         service->hovered_target_.reset();
+        if (service->game_scene_active()) service->pressed_target_.reset();
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     }
@@ -3692,7 +3916,9 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
         window == service->candidate_window_) {
         const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         service->pressed_target_ = service->hit_test(point);
-        if (service->pressed_target_) SetCapture(window);
+        // A game may own the mouse for camera/control input. A click which
+        // ends outside the candidate is not a selection and needs no capture.
+        if (service->pressed_target_ && !service->game_scene_active()) SetCapture(window);
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     }
@@ -3765,6 +3991,25 @@ LRESULT CALLBACK TextService::window_proc(HWND window, UINT message, WPARAM wpar
 LRESULT CALLBACK TextService::keyboard_hook_proc(const int code, const WPARAM key,
                                                   const LPARAM flags) {
     auto* service = keyboard_hook_service;
+    if (code >= 0 && service && service->game_scene_active()) {
+        if (GetForegroundWindow() != service->game_foreground_) return CallNextHookEx(nullptr, code, key, flags);
+        const bool released = (static_cast<ULONG_PTR>(flags) & (1ULL << 31)) != 0;
+        // This is the host's existing thread hook, not a global game hook.
+        // A PeekMessage(PM_NOREMOVE) is not a second physical press.
+        if (const auto claim = service->route_game_key(key, flags, released, true)) {
+            if (!*claim) return CallNextHookEx(nullptr, code, key, flags);
+            if (code == HC_ACTION) {
+                if (released) service->game_gesture_key_ = 0;
+                else if (!service->game_gesture_key_ && !(static_cast<ULONG_PTR>(flags) & (1ULL << 30))) {
+                    if (!PostMessageW(service->message_window_, kGameSceneGesture, service->game_session_epoch_,
+                                      reinterpret_cast<LPARAM>(service->game_foreground_)))
+                        return CallNextHookEx(nullptr, code, key, flags);
+                    service->game_gesture_key_ = key;
+                }
+            }
+            return 1;
+        }
+    }
     if (code >= 0 && service != nullptr) {
         const auto bits = static_cast<ULONG_PTR>(flags);
         const bool released = (bits & (1ULL << 31)) != 0;
@@ -3844,18 +4089,11 @@ LRESULT CALLBACK TextService::keyboard_hook_proc(const int code, const WPARAM ke
 }
 
 bool TextService::has_scheme_keyboard_focus(HWND foreground) const noexcept {
-    if (!foreground_focus_ || !foreground || foreground != GetForegroundWindow()) return false;
-    DWORD pid{};
-    const DWORD thread = GetWindowThreadProcessId(foreground, &pid);
-    if (pid != GetCurrentProcessId()) return false;
-    if (thread == GetCurrentThreadId()) return true;
-    GUITHREADINFO gui{sizeof gui};
-    return GetGUIThreadInfo(thread, &gui) && gui.hwndFocus &&
-        GetWindowThreadProcessId(gui.hwndFocus, nullptr) == GetCurrentThreadId();
+    return foreground_focus_ && owns_foreground_keyboard_thread(foreground);
 }
 
 void TextService::sync_scheme_keyboard_hook() noexcept {
-    if (!message_window_ || !ctrl_space_switch_enabled() || !has_scheme_keyboard_focus(GetForegroundWindow())) {
+    if (!message_window_ || !game_keyboard_focus_ || game_scene_active() || !ctrl_space_switch_enabled() || !has_scheme_keyboard_focus(GetForegroundWindow())) {
         stop_scheme_keyboard_hook();
         return;
     }
@@ -3872,7 +4110,7 @@ void TextService::stop_scheme_keyboard_hook() noexcept {
 
 LRESULT CALLBACK TextService::scheme_keyboard_proc(int code, WPARAM message, LPARAM data) {
     auto* service = keyboard_hook_service;
-    if (code == HC_ACTION && service && service->scheme_keyboard_hook_ && service->message_window_) {
+    if (code == HC_ACTION && service && !service->game_scene_active() && service->scheme_keyboard_hook_ && service->message_window_) {
         const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
         const bool released = message == WM_KEYUP || message == WM_SYSKEYUP;
         const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
@@ -4289,6 +4527,21 @@ void TextService::cancel_agent_session() {
     agent_commands_.clear();
 }
 
+void TextService::poll_game_config_change() {
+    // Don't make WASD/frame-sensitive hotkeys reload the plugin store and config.
+    // The foreground game timer only reads file metadata until a save occurs.
+    if (!game_operation() || game_config_file_.empty()) return;
+    const auto now = GetTickCount64();
+    if (now < game_config_check_after_) return;
+    game_config_check_after_ = now + 2000;
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (GetFileAttributesExW(game_config_file_.c_str(), GetFileExInfoStandard, &info) &&
+        CompareFileTime(&info.ftLastWriteTime, &game_config_write_time_) != 0) {
+        game_config_write_time_ = info.ftLastWriteTime;
+        refresh_shortcut_config(true);
+    }
+}
+
 void TextService::refresh_shortcut_config(const bool force) {
     const auto now = GetTickCount64();
     if (!force && shortcut_config_initialized_ && now < next_shortcut_config_refresh_) return;
@@ -4299,6 +4552,7 @@ void TextService::refresh_shortcut_config(const bool force) {
         if (path.empty()) return;
         const auto loaded = shortcut_config_store_.load(path);
         if (!loaded.success) return;
+        game_config_file_ = path;
         shortcut_config_initialized_ = true;
         shortcut_config_ = shortcut_config_store_.snapshot();
         saved_input_scheme_ = shortcut_config_.input_scheme;
@@ -4388,22 +4642,36 @@ void TextService::refresh_candidate_theme(const bool force) {
 }
 
 void TextService::sync_preserved_language_key() {
-    if (thread_manager_ == nullptr || client_id_ == TF_CLIENTID_NULL) return;
-    const std::vector<std::string> desired = shortcut_config_.language_shortcut_enabled
+    const std::vector<std::string> desired = !game_operation() && shortcut_config_.language_shortcut_enabled
                                     ? shortcut_config_.language_shortcuts
                                     : std::vector<std::string>{};
-    const bool use_picker = scheme_picker_binding_enabled();
-    if (desired == preserved_language_shortcuts_ && use_picker == preserved_scheme_picker_enabled_) return;
+    const std::vector<std::string> game = game_scene_active() && shortcut_config_.game_mode_enabled
+        ? shortcut_config_.game_mode_shortcuts : std::vector<std::string>{};
+    const bool use_picker = !game_operation() && scheme_picker_binding_enabled();
+    if (desired == preserved_language_shortcuts_ && game == preserved_game_shortcuts_ && use_picker == preserved_scheme_picker_enabled_) return;
     clear_preserved_language_key();
     cancel_scheme_picker();
     scheme_picker_.reset();
     preserved_scheme_picker_enabled_ = use_picker;
     preserved_language_shortcuts_ = desired; // a conflicting registration still has the existing thread-hook fallback
-    if (desired.empty()) return;
+    preserved_game_shortcuts_ = game;
+    for (const auto& binding : game) {
+        TF_PRESERVEDKEY key{};
+        if (preserved_shortcut(binding, key)) game_chords_.push_back(key);
+    }
+    if ((desired.empty() && game.empty()) || !thread_manager_ || client_id_ == TF_CLIENTID_NULL) return;
     ITfKeystrokeMgr* manager = nullptr;
     if (FAILED(thread_manager_->QueryInterface(IID_PPV_ARGS(&manager)))) return;
     constexpr wchar_t description[] = L"OwO 切换输入方案";
+    constexpr wchar_t game_description[] = L"OwO 切换游戏操作 / 输入";
+    for (auto& key : game_chords_) {
+        const auto guid = game_binding_guid(key.uVKey);
+        if (SUCCEEDED(manager->PreserveKey(client_id_, guid,
+                &key, game_description, static_cast<ULONG>(std::size(game_description) - 1))))
+            preserved_language_keys_.push_back({key, guid});
+    }
     for (const auto& shortcut : desired) {
+        if (std::ranges::find(game, shortcut) != game.end()) continue;
         TF_PRESERVEDKEY key{};
         if (!preserved_shortcut(shortcut, key)) continue;
         const auto& guid = use_picker && shortcut == "Ctrl+Space" ? kSchemePickerPreservedKeyGuid : kLanguageModePreservedKeyGuid;
@@ -4418,6 +4686,8 @@ void TextService::sync_preserved_language_key() {
 
 void TextService::clear_preserved_language_key() noexcept {
     preserved_language_shortcuts_.clear();
+    preserved_game_shortcuts_.clear();
+    game_chords_.clear();
     preserved_scheme_picker_enabled_ = false;
     if (preserved_language_keys_.empty() || thread_manager_ == nullptr) return;
     ITfKeystrokeMgr* manager = nullptr;
@@ -5384,13 +5654,14 @@ void TextService::update_candidate_window() {
             ? std::span<const std::uint64_t>{} : std::span<const std::uint64_t>(candidate_groups_));
     sync_inline_preedit();
     if (candidate_window_ == nullptr) return;
-    if ((!alt_code_preview_active_ &&
+    if (game_operation() || (!alt_code_preview_active_ &&
          ((!chinese_mode_ && !selection_assistant_.active()) || !has_composition())) || !foreground_focus_) {
         hide_candidate_windows();
         return;
     }
-    if (!publish_candidate_ui()) {
-        // The TSF host owns candidate presentation in UILess mode.
+    if (!publish_candidate_ui() || game_overlays_blocked()) {
+        // A UILess host presents its own candidates; never force a desktop
+        // window over an exclusive or indeterminate fullscreen surface.
         hide_candidate_windows(false);
         return;
     }
@@ -6932,6 +7203,7 @@ HRESULT TextService::tap_scheme_picker(ITfContext* context, HWND observed_foregr
     if (!foreground || (observed_foreground && observed_foreground != foreground)) {
         activation_trace("SCHEME_PICKER_FOREGROUND_CHANGED", S_FALSE); return S_OK;
     }
+    hide_game_scene_notice();
     if (scheme_picker_.showing()) {
         if (foreground != scheme_picker_foreground_ ||
             (context && !same_context(context, scheme_picker_context_))) cancel_scheme_picker();
@@ -6982,7 +7254,7 @@ HRESULT TextService::tap_scheme_picker(ITfContext* context, HWND observed_foregr
         focused->Release();
         return S_OK;
     }
-    if (!scheme_picker_window_) {
+    if (!scheme_picker_window_ && !game_overlays_blocked()) {
         const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(message_window_, GWLP_HINSTANCE));
         scheme_picker_window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             kSchemePickerClass, L"OwO 输入方案", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, this);
@@ -6994,7 +7266,7 @@ HRESULT TextService::tap_scheme_picker(ITfContext* context, HWND observed_foregr
     scheme_picker_context_ = focused; // own GetTop reference, never moves across TSF threads
     scheme_picker_foreground_ = foreground;
     scheme_picker_first_ = 0;
-    if (!scheme_picker_window_ || !SetTimer(message_window_, kSchemePickerTimer, 20, nullptr)) {
+    if ((!scheme_picker_window_ && !game_overlays_blocked()) || !SetTimer(message_window_, kSchemePickerTimer, 20, nullptr)) {
         activation_trace("SCHEME_PICKER_WINDOW_FAILED", HRESULT_FROM_WIN32(GetLastError()));
         return finish_scheme_picker();
     }
@@ -7053,6 +7325,8 @@ void TextService::poll_scheme_picker() {
     if (GetForegroundWindow() != scheme_picker_foreground_ || !plugin_context_is_current(scheme_picker_context_)) {
         cancel_scheme_picker(); return;
     }
+    if (game_overlays_blocked() && scheme_picker_window_ && IsWindowVisible(scheme_picker_window_))
+        ShowWindow(scheme_picker_window_, SW_HIDE);
     if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) {
         POINT cursor{};
         RECT bounds{};
@@ -7065,12 +7339,43 @@ void TextService::poll_scheme_picker() {
     if (!(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !key_down(VK_CONTROL)) (void)finish_scheme_picker();
 }
 
-bool TextService::position_scheme_picker() {
-    if (!scheme_picker_window_ || !scheme_picker_.selection()) return false;
-    const auto monitor = MonitorFromWindow(scheme_picker_foreground_, MONITOR_DEFAULTTONEAREST);
+void TextService::show_game_scene_notice(bool input, HWND game) {
+    hide_game_scene_notice();
+    if (!message_window_ || !game || GetForegroundWindow() != game || game_overlays_blocked()) return;
+    cancel_scheme_picker();
+    game_scene_notice_input_ = input;
+    game_scene_notice_host_ = game;
+    const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(message_window_, GWLP_HINSTANCE));
+    // LAYERED + TRANSPARENT passes mouse input even across UI threads; no
+    // taskbar activation, popup menu, foreground switch, or synthetic clicks.
+    // A separate HWND prevents the notice from inheriting picker's click/hold logic.
+    game_scene_notice_ = CreateWindowExW(game_notice_style, kSchemePickerClass, L"OwO 游戏场景",
+        WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, this);
+    if (!game_scene_notice_) return;
+    const DWORD rounded = 2;
+    (void)DwmSetWindowAttribute(game_scene_notice_, 33, &rounded, sizeof rounded);
+    if (!SetLayeredWindowAttributes(game_scene_notice_, 0, 255, LWA_ALPHA) ||
+        !SetTimer(game_scene_notice_, kGameSceneNoticeTimer, 1250, nullptr) ||
+        !position_scheme_picker(true)) hide_game_scene_notice();
+}
+
+void TextService::hide_game_scene_notice() noexcept {
+    game_scene_notice_host_ = nullptr;
+    if (const auto window = std::exchange(game_scene_notice_, nullptr)) DestroyWindow(window);
+}
+
+bool TextService::position_scheme_picker(bool scene_notice) {
+    const auto window = scene_notice ? game_scene_notice_ : scheme_picker_window_;
+    const auto foreground = scene_notice ? game_scene_notice_host_ : scheme_picker_foreground_;
+    if (game_overlays_blocked()) {
+        if (window && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+        return !scene_notice; // keep normal Ctrl+Space cycling/release logic without a popup
+    }
+    if (!window || !foreground || (!scene_notice && !scheme_picker_.selection())) return false;
+    const auto monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
     MONITORINFO screen{sizeof(screen)};
     if (!GetMonitorInfoW(monitor, &screen)) return false;
-    scheme_picker_dpi_ = GetDpiForWindow(scheme_picker_foreground_);
+    scheme_picker_dpi_ = GetDpiForWindow(foreground);
     if (!scheme_picker_dpi_) scheme_picker_dpi_ = 96;
     const auto dip = [&](int px) { return MulDiv(px, static_cast<int>(scheme_picker_dpi_), 96); };
     const auto& work = screen.rcWork;
@@ -7086,9 +7391,9 @@ bool TextService::position_scheme_picker() {
     scheme_picker_header_ = dip(38);
     scheme_picker_row_ = dip(38);
     scheme_picker_padding_ = dip(8);
-    scheme_picker_visible_ = std::min(static_cast<int>(scheme_picker_choices_.size()),
+    scheme_picker_visible_ = scene_notice ? 1 : std::min(static_cast<int>(scheme_picker_choices_.size()),
         std::clamp((static_cast<int>(work.bottom - work.top) - scheme_picker_header_ - 3 * gap) / scheme_picker_row_, 1, 9));
-    const auto selected = *scheme_picker_.selection();
+    const auto selected = scene_notice ? 0 : *scheme_picker_.selection();
     if (selected < scheme_picker_first_) scheme_picker_first_ = selected;
     else if (selected >= scheme_picker_first_ + scheme_picker_visible_) scheme_picker_first_ = selected + 1 - scheme_picker_visible_;
     const auto height = scheme_picker_header_ + scheme_picker_row_ * scheme_picker_visible_ + gap;
@@ -7109,18 +7414,19 @@ bool TextService::position_scheme_picker() {
     }
     x = std::clamp(x, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - width));
     y = std::clamp(y, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));
-    if (!SetWindowPos(scheme_picker_window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW))
+    if (GetForegroundWindow() != foreground ||
+        !SetWindowPos(window, HWND_TOPMOST, x, y, width, height, overlay_show_flags(game_scene_active())))
         return false;
-    InvalidateRect(scheme_picker_window_, nullptr, FALSE);
+    InvalidateRect(window, nullptr, FALSE);
     // Paint before queued modifier release can close a quick tap's popup.
-    UpdateWindow(scheme_picker_window_);
-    return IsWindowVisible(scheme_picker_window_) != FALSE;
+    UpdateWindow(window);
+    return IsWindowVisible(window) != FALSE;
 }
 
-void TextService::draw_scheme_picker(HDC target) const {
+void TextService::draw_scheme_picker(HDC target, bool scene_notice) const {
     if (!target) return;
     RECT bounds{};
-    GetClientRect(scheme_picker_window_, &bounds);
+    GetClientRect(scene_notice ? game_scene_notice_ : scheme_picker_window_, &bounds);
     const HDC memory = CreateCompatibleDC(target);
     const HBITMAP bitmap = memory ? CreateCompatibleBitmap(target, bounds.right, bounds.bottom) : nullptr;
     const auto previous = bitmap ? SelectObject(memory, bitmap) : nullptr;
@@ -7147,8 +7453,17 @@ void TextService::draw_scheme_picker(HDC target) const {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, foreground);
     const int pad = scheme_picker_padding_;
-    draw(L"切换输入方案", {2 * pad, 0, bounds.right - pad, scheme_picker_header_}, DT_END_ELLIPSIS);
-    for (int row = 0; row < scheme_picker_visible_; ++row) {
+    draw(scene_notice ? L"游戏场景" : L"切换输入方案",
+         {2 * pad, 0, bounds.right - pad, scheme_picker_header_}, DT_END_ELLIPSIS);
+    if (scene_notice) {
+        const auto y = scheme_picker_header_;
+        fill({pad, y, bounds.right - pad, y + scheme_picker_row_ - 1}, highlight);
+        SetTextColor(dc, high ? GetSysColor(COLOR_HIGHLIGHTTEXT) : foreground);
+        draw(game_scene_notice_input_ ? L"游戏输入 · 输入法已启用" : L"游戏操作 · 纯净键盘",
+             {2 * pad, y, bounds.right - 5 * pad, y + scheme_picker_row_}, DT_END_ELLIPSIS);
+        draw(L"✓", {bounds.right - 5 * pad, y, bounds.right - 2 * pad, y + scheme_picker_row_}, DT_RIGHT);
+    }
+    for (int row = 0; !scene_notice && row < scheme_picker_visible_; ++row) {
         const auto index = scheme_picker_first_ + row;
         if (index >= scheme_picker_choices_.size()) break;
         const auto& item = scheme_picker_choices_[index];
@@ -7275,6 +7590,7 @@ void TextService::apply_plugin_scheme_shortcuts(bool force) {
 }
 
 HRESULT TextService::toggle_language_mode_from_window() {
+    if (game_operation() || game_gesture_key_) return S_OK;
     if (thread_manager_ == nullptr) return E_UNEXPECTED;
     ITfDocumentMgr* document_manager = nullptr;
     HRESULT result = thread_manager_->GetFocus(&document_manager);
@@ -7389,7 +7705,7 @@ bool TextService::plugin_scheme_selected() const noexcept {
 }
 
 void TextService::prefetch_focused_edit_metadata() {
-    if (!context_verifier_ || !foreground_focus_ || !thread_manager_) return;
+    if (!context_verifier_ || !foreground_focus_ || !thread_manager_ || game_operation()) return;
     // Do not ask a text store for a lock or call its accessibility provider
     // from a focus callback. Verify native focus and let the bounded worker
     // fetch metadata as soon as this thread returns to the host.

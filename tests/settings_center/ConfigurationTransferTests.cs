@@ -32,7 +32,8 @@ try {
         CandidatePartitionEnabled = !defaults.CandidatePartitionEnabled,
         CandidateSelectionNumpad = true,
         UserLearningSensitivity = 3, UserCompletionMaxSyllables = 2,
-        LanguageShortcuts = ["Ctrl+Space", "Shift+A"], SelectionAssistantShortcuts = ["Ctrl+Shift+J"] };
+        LanguageShortcuts = ["Ctrl+Space", "Shift+A"], SelectionAssistantShortcuts = ["Ctrl+Shift+J"],
+        GameModeShortcuts = ["Ctrl+Shift+G", "F9"] };
     var exported = Path.Combine(root, "设置.json");
     await SettingsTransfer.WriteAsync(exported, SettingsTransfer.Create(changed, false, "light", "dark"));
     var roundtrip = await SettingsTransfer.ReadAsync(exported);
@@ -42,16 +43,20 @@ try {
         roundtrip.UiPreferences.LogoTheme == "light" && roundtrip.UiPreferences.SettingsTheme == "dark" &&
         roundtrip.Settings.CandidateSelectionNumpad &&
         roundtrip.Settings.LanguageShortcuts.SequenceEqual(changed.LanguageShortcuts) &&
-        roundtrip.Settings.SelectionAssistantShortcuts.SequenceEqual(changed.SelectionAssistantShortcuts), "JSON roundtrip");
+        roundtrip.Settings.SelectionAssistantShortcuts.SequenceEqual(changed.SelectionAssistantShortcuts) &&
+        roundtrip.Settings.GameModeShortcuts.SequenceEqual(changed.GameModeShortcuts), "JSON roundtrip");
     Check(!encoded.Contains(root) && !encoded.Contains("user-frequency"), "No runtime paths or learning data");
     Check((await client.ValidateAsync(roundtrip.Settings)).CandidateSelectionNumpad, "Candidate area native roundtrip");
     var oldTransfer = JsonNode.Parse(encoded)!.AsObject();
-    foreach (var field in new[] { "pinyinSymbolCompatibilityEnabled", "separatorShortcutEnabled", "separatorShortcuts", "selectionAssistantShortcuts" })
+    foreach (var field in new[] { "pinyinSymbolCompatibilityEnabled", "separatorShortcutEnabled", "separatorShortcuts", "selectionAssistantShortcuts", "gameModeEnabled", "gameModeShortcuts" })
         oldTransfer["settings"]!.AsObject().Remove(field);
     oldTransfer["settings"]!["rawInputShortcuts"] = new JsonArray("Quote");
+    oldTransfer["settings"]!["languageShortcuts"] = new JsonArray("Ctrl+Shift+Space");
     var oldPath = Path.Combine(root, "old-shortcuts.json");
     await File.WriteAllTextAsync(oldPath, oldTransfer.ToJsonString());
     var oldMigrated = await SettingsTransfer.ReadAsync(oldPath);
+    Check(!oldMigrated.Settings.GameModeEnabled && oldMigrated.Settings.LanguageShortcuts.SequenceEqual(new[] { "Ctrl+Shift+Space" }),
+        "An older export retains its existing key binding instead of activating a conflicting game shortcut");
     Check(!oldMigrated.Settings.SeparatorShortcutEnabled && oldMigrated.Settings.RawInputShortcuts.SequenceEqual(new[] { "Quote" }),
         "Old transfer preserves an occupied apostrophe key");
     Check(oldMigrated.Settings.SelectionAssistantShortcuts.SequenceEqual(new[] { "V" }),

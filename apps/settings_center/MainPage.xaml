@@ -572,6 +572,24 @@
                                                 OnContent="松开 Ctrl 确认切换" OffContent="按下时直接切换"/>
                                         </StackPanel>
                                     </Border>
+                                    <Border x:Name="GameModeCard" Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel Spacing="10">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel>
+                                                    <TextBlock Text="全屏游戏模式" Style="{StaticResource SettingTitleStyle}"/>
+                                                    <TextBlock Text="进入识别到的全屏游戏时使用纯净键盘。按快捷键切换游戏操作与文字输入，离开游戏时恢复原输入方案。" Style="{StaticResource SettingDescriptionStyle}"/>
+                                                </StackPanel>
+                                                <ToggleSwitch x:Name="GameModeEnabled" Grid.Column="1" AutomationProperties.Name="启用全屏游戏模式"/>
+                                                <Button Grid.Column="2" Content="＋" Tag="game" Click="AddShortcutButton_Click" AutomationProperties.Name="添加游戏场景切换快捷键"/>
+                                            </Grid>
+                                            <StackPanel x:Name="GameModeShortcutBindings" Spacing="8"/>
+                                        </StackPanel>
+                                    </Border>
                                     <Border x:Name="CandidateNumberKeysCard" Style="{StaticResource SettingsCardStyle}">
                                         <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

@@ -18,6 +18,7 @@
 #include "owo/tsf/candidate_placement.h"
 #include "selection_assistant.h"
 #include "zero_candidate.h"
+#include "game_window.h"
 
 #include <Windows.h>
 #include <msctf.h>
@@ -55,6 +56,8 @@ inline constexpr GUID kLanguageModePreservedKeyGuid{
     0x409a6b54, 0xd599, 0x4d7d, {0xa4, 0x36, 0xa1, 0x80, 0x60, 0xf5, 0xe1, 0x81}};
 inline constexpr GUID kSchemePickerPreservedKeyGuid{
     0x1d0ad9c1, 0x4306, 0x4d90, {0x98, 0x24, 0x0e, 0xef, 0x22, 0x46, 0xb9, 0x06}};
+inline constexpr GUID kGameScenePreservedKeyGuid{
+    0xe022b88c, 0x04d1, 0x4e1e, {0xb1, 0xfc, 0x93, 0x90, 0x37, 0xd3, 0x66, 0xbe}};
 inline constexpr LANGID kSimplifiedChinese = 0x0804;
 
 class TextService final : public ITfTextInputProcessorEx,
@@ -191,6 +194,29 @@ private:
     void sync_scheme_keyboard_hook() noexcept;
     void stop_scheme_keyboard_hook() noexcept;
     [[nodiscard]] bool has_scheme_keyboard_focus(HWND foreground) const noexcept;
+    GameWindowDetector game_detector_;
+    HWND game_foreground_{};
+    bool game_input_scene_{};
+    bool game_keyboard_focus_{true};
+    WPARAM game_gesture_key_{};
+    bool game_scene_transition_{};
+    UINT_PTR game_session_epoch_{};
+    bool game_probe_running_{}, game_overlay_was_blocked_{};
+    ULONGLONG game_notice_until_{};
+    std::filesystem::path game_config_file_;
+    ULONGLONG game_config_check_after_{};
+    FILETIME game_config_write_time_{};
+    void poll_game_config_change();
+    std::string before_game_scheme_, before_game_last_composing_;
+    bool before_game_keyboard_closed_{};
+    [[nodiscard]] bool game_scene_active() const noexcept { return game_foreground_ != nullptr; }
+    [[nodiscard]] bool game_operation() const noexcept { return game_scene_active() && !game_input_scene_; }
+    [[nodiscard]] bool game_overlays_blocked() const noexcept { return game_scene_active() && game_detector_.system_exclusive(); }
+    void refresh_game_scene(bool force = false);
+    void set_game_foreground(HWND game);
+    void toggle_game_scene(HWND expected);
+    // nullopt: dispatch normally; false: pass straight to host; true: owned by game gesture.
+    std::optional<bool> route_game_key(WPARAM key, LPARAM flags, bool released, bool test_only);
     HRESULT initialize_windows();
     void destroy_windows() noexcept;
     HRESULT initialize_rendering();
@@ -350,8 +376,12 @@ private:
     HRESULT finish_scheme_picker(std::optional<std::size_t> clicked = {});
     void cancel_scheme_picker() noexcept;
     void poll_scheme_picker();
-    bool position_scheme_picker();
-    void draw_scheme_picker(HDC) const;
+    bool position_scheme_picker(bool scene_notice = false);
+    void draw_scheme_picker(HDC, bool scene_notice = false) const;
+    void show_game_scene_notice(bool input, HWND game);
+    void hide_game_scene_notice() noexcept;
+    HWND game_scene_notice_{}, game_scene_notice_host_{};
+    bool game_scene_notice_input_{};
     void remember_scheme_indicator(const RECT*);
     HWND scheme_picker_window_{}, scheme_picker_foreground_{};
     ITfContext* scheme_picker_context_{};
@@ -583,6 +613,8 @@ private:
     POINT unicode_hover_point_{};
     ULONGLONG next_candidate_theme_refresh_{0};
     std::vector<std::string> preserved_language_shortcuts_;
+    std::vector<std::string> preserved_game_shortcuts_;
+    std::vector<TF_PRESERVEDKEY> game_chords_;
     struct PreservedSchemeKey { TF_PRESERVEDKEY key; GUID guid; };
     std::vector<PreservedSchemeKey> preserved_language_keys_;
     bool preserved_scheme_picker_enabled_{};

@@ -46,7 +46,7 @@ public sealed partial class MainPage
     private void Page_KeyUp(object sender, KeyRoutedEventArgs e)
     {
         if (_shortcutCaptureTarget is null || !IsModifierKey(e.Key)) return;
-        if (IsCapturingSelectionAssistantShortcut) {
+        if (IsCapturingSelectionAssistantShortcut || _shortcutCaptureTarget.Tag is ShortcutBinding { Group: "game" }) {
             _shortcutCaptureTarget.Content = "请继续按主键…";
             e.Handled = true;
             return;
@@ -180,6 +180,7 @@ public sealed partial class MainPage
     private StackPanel ShortcutPanel(string group) => group switch {
         "correction" => CorrectionShortcutBindings,
         "language" => LanguageShortcutBindings,
+        "game" => GameModeShortcutBindings,
         "raw" => RawInputShortcutBindings,
         "separator" => SeparatorShortcutBindings,
         "cursor-left" => CursorLeftShortcutBindings,

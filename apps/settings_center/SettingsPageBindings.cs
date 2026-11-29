@@ -107,6 +107,7 @@ public sealed partial class MainPage
         Shortcut(nameof(SettingsSnapshot.CorrectionShortcutEnabled), nameof(SettingsSnapshot.CorrectionShortcuts), CorrectionShortcutEnabled, "correction", CorrectionShortcutCard, "切换输入纠错", "快捷键 全拼 严格输入");
         Shortcut(nameof(SettingsSnapshot.LanguageShortcutEnabled), nameof(SettingsSnapshot.LanguageShortcuts), LanguageShortcutEnabled, "language", LanguageShortcutCard, "切换输入方案", "快捷键 语言 中英文 全拼 英文");
         Toggle(nameof(SettingsSnapshot.InputSchemePickerEnabled), InputSchemePickerEnabled);
+        Shortcut(nameof(SettingsSnapshot.GameModeEnabled), nameof(SettingsSnapshot.GameModeShortcuts), GameModeEnabled, "game", GameModeCard, "全屏游戏模式", "游戏操作 游戏输入 调用输入法 纯净键盘 快捷键");
         _settingsEditors.Bind(nameof(SettingsSnapshot.CandidateSelectionNumpad), () => CandidateNumberKeys.SelectedIndex == 1,
             enabled => CandidateNumberKeys.SelectedIndex = enabled ? 1 : 0, CandidateNumberKeys);
         Card(nameof(SettingsSnapshot.CandidateSelectionNumpad), CandidateNumberKeysCard, "数字键选词", "快捷键 候选项 主键盘 小键盘 数字区 NumLock");
@@ -189,7 +190,7 @@ public sealed partial class MainPage
     private IEnumerable<SearchItem> SettingsSearchItems() => _baseSearchItems.Concat(_pluginSearchItems)
         .Where(item => item.Page != "syntax" || ConfigurationScheme.Supports(SettingsCapability.SyntaxCollocation))
         .Where(item => IsHostConfigurationScope || item.Page is not ("candidates" or "intelligence" or "punctuation" or "shortcuts") ||
-            ReferenceEquals(item.Target, LanguageShortcutCard) || ReferenceEquals(item.Target, CandidateNumberKeysCard))
+            ReferenceEquals(item.Target, LanguageShortcutCard) || ReferenceEquals(item.Target, CandidateNumberKeysCard) || ReferenceEquals(item.Target, GameModeCard))
         .Select(item => ConfigurationScheme.Supports(item.Capability) ? item
             : item with { Detail = item.Detail + " · 当前方案不支持，原配置保留" });
 }

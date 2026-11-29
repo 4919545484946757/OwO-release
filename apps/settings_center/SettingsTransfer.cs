@@ -72,6 +72,10 @@ internal static class SettingsTransfer
             if (occupied.Contains("Quote"))
                 document = document with { Settings = value with { SeparatorShortcutEnabled = false } };
         }
+        var properties = parsed.RootElement.GetProperty("settings");
+        if (!properties.TryGetProperty("gameModeEnabled", out _) && !properties.TryGetProperty("gameModeShortcuts", out _) &&
+            ShortcutSettingsValidation.GameShortcutOccupied(document.Settings, SettingsSnapshot.DefaultGameModeShortcut))
+            document = document with { Settings = document.Settings with { GameModeEnabled = false } };
         if (legacy) document = document with { Settings = MigrateLegacyShortcuts(document.Settings) };
         return document;
     }
@@ -133,7 +137,7 @@ internal static class SettingsTransfer
             value.RawInputShortcuts, value.CursorLeftShortcuts, value.CursorRightShortcuts,
             value.PreviousPageShortcuts, value.NextPageShortcuts, value.PunctuationShortcuts,
             value.TextNavigationShortcuts, value.ExpandedPreviousPageShortcuts, value.ExpandedNextPageShortcuts,
-            value.SeparatorShortcuts, value.SelectionAssistantShortcuts];
+            value.SeparatorShortcuts, value.SelectionAssistantShortcuts, value.GameModeShortcuts];
         foreach (var group in groups) {
             if (group.Count > 16 || group.Any(key => string.IsNullOrWhiteSpace(key) ||
                 key.Length > 128 || key.Contains(';') || key.Any(char.IsControl)))

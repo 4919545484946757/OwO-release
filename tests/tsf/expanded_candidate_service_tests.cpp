@@ -9,7 +9,71 @@
 namespace owo::tsf {
 // 不激活 TSF/工作线程：验证真实按键、异步响应及离屏窗口的像素边界。
 struct ExpandedCandidateTestAccess {
+    static int game_scene_routing() {
+        auto* s = new TextService();
+        struct Release { TextService* s; ~Release() { s->Release(); } } lifetime{s};
+        s->shortcut_config_initialized_ = true;
+        s->next_shortcut_config_refresh_ = (std::numeric_limits<ULONGLONG>::max)();
+        BYTE original[256]{}, keys[256]{};
+        if (!GetKeyboardState(original)) return 1;
+        struct Restore { BYTE* state; ~Restore() { SetKeyboardState(state); } } restore{original};
+        if (!SetKeyboardState(keys)) return 2;
+        const auto game = reinterpret_cast<HWND>(static_cast<UINT_PTR>(1));
+        const auto key = [&](WPARAM vk, bool test = false, LPARAM flags = 0) {
+            BOOL eaten = false;
+            return SUCCEEDED(test ? s->OnTestKeyDown(nullptr, vk, flags, &eaten)
+                                  : s->OnKeyDown(nullptr, vk, flags, &eaten)) && eaten;
+        };
+        s->shortcut_config_.input_scheme = "exact_code";
+        s->shortcut_config_.input_scheme_order = {"exact_code", "full_pinyin", "english"};
+        s->last_composing_scheme_ = "exact_code";
+        s->input_buffer_ = L"stale";
+        s->set_game_foreground(game);
+        if (!s->game_operation() || s->has_composition()) return 3;
+        for (WPARAM vk : {UINT('W'), UINT('V'), UINT('1'), UINT(VK_SPACE), UINT(VK_UP), UINT(VK_OEM_COMMA)})
+            if (key(vk, true) || key(vk)) return 4;
+        keys[VK_CONTROL] = 0x80;
+        if (!SetKeyboardState(keys) || key(VK_SPACE) || key('Q') || key('Z')) return 5;
+        BOOL owned = TRUE;
+        if (FAILED(s->OnPreservedKey(nullptr, kSchemePickerPreservedKeyGuid, &owned)) || owned) return 6;
+        keys[VK_SHIFT] = 0x80;
+        if (!SetKeyboardState(keys) || !key(VK_SPACE, true) || !s->game_operation() ||
+            !key(VK_SPACE) || s->game_operation()) return 7;
+        // The last modifier may be released before Space. No scheme picker
+        // or repeat may consume that intermediate Ctrl+Space as another action.
+        keys[VK_SHIFT] = 0;
+        if (!SetKeyboardState(keys) || !key(VK_SPACE, false, 1L << 30) ||
+            s->game_operation() || key('Q') || s->scheme_picker_.showing()) return 8;
+        if (FAILED(s->OnTestKeyUp(nullptr, VK_SPACE, 0, &owned)) || !owned ||
+            FAILED(s->OnKeyUp(nullptr, VK_SPACE, 0, &owned)) || !owned || s->game_gesture_key_) return 9;
+        keys[VK_CONTROL] = 0;
+        if (!SetKeyboardState(keys) || !key('A') || s->input_buffer_.empty()) return 10;
+        s->activate_input_scheme("full_pinyin"); // user changed scheme while chatting
+        s->shortcut_config_.game_mode_shortcuts = {"F8"};
+        s->sync_preserved_language_key();
+        if (!key(VK_F8) || !s->game_operation() || s->has_composition()) return 11;
+        s->set_game_foreground(nullptr);
+        if (s->game_scene_active() || s->game_gesture_key_ || key(VK_F8) ||
+            s->shortcut_config_.input_scheme != "exact_code" || s->last_composing_scheme_ != "exact_code") return 12;
+        // This fixture has no persisted store; restoring a scheme reloads the
+        // defaults. Seed the multi-binding configuration for the next session.
+        s->shortcut_config_.game_mode_shortcuts = {"F9", "F8"};
+        s->set_game_foreground(game);
+        s->toggle_game_scene(nullptr); // stale/lost focus messages cannot revive chat
+        if (!s->game_operation()) return 13;
+        auto preserved = kGameScenePreservedKeyGuid;
+        preserved.Data2 ^= VK_F8;
+        if (FAILED(s->OnPreservedKey(nullptr, preserved, &owned)) || !owned || s->game_operation() ||
+            FAILED(s->OnPreservedKey(nullptr, preserved, &owned)) || !owned || s->game_operation()) return 14;
+        s->OnKillThreadFocus();
+        if (s->game_scene_active() || s->game_gesture_key_) return 15;
+        return 0;
+    }
     static int run() {
+        if (const auto failure = game_scene_routing()) {
+            std::cerr << "game scene routing case " << failure << '\n';
+            return 216;
+        }
         auto* service = new TextService();
         struct Release { TextService* value; ~Release() { value->Release(); } } release{service};
         service->shortcut_config_initialized_ = true;

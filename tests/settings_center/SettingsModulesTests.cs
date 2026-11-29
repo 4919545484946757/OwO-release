@@ -30,6 +30,14 @@ try {
     await client.SaveAsync(defaults with { PinyinPreviewLocation = "input" });
     Check((await client.LoadAsync()).PinyinPreviewLocation == "input", "Input-position setting round trips");
     Check(defaults.SelectionAssistantShortcuts.SequenceEqual(new[] { "V" }), "V mode defaults to V");
+    Check(defaults.GameModeEnabled && defaults.GameModeShortcuts.SequenceEqual(new[] { "Ctrl+Shift+Space" }),
+        "Automatic game mode and the scene-switch chord are enabled by default");
+    await client.SaveAsync(defaults with { GameModeEnabled = false, GameModeShortcuts = ["Ctrl+Shift+G"] });
+    var game = await client.LoadAsync();
+    Check(!game.GameModeEnabled && game.GameModeShortcuts.SequenceEqual(new[] { "Ctrl+Shift+G" }),
+        "Game mode and its binding round trip through the native configuration backend");
+    Reject(() => ShortcutSettingsValidation.Validate(defaults with { GameModeShortcuts = ["Ctrl+Space"] }),
+        "Game shortcut must not shadow scheme switching");
     await client.SaveAsync(defaults with { SelectionAssistantShortcuts = ["Ctrl+Shift+J"] });
     Check((await client.LoadAsync()).SelectionAssistantShortcuts.SequenceEqual(new[] { "Ctrl+Shift+J" }),
         "V mode shortcut round trips through the native configuration backend");
