@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Version = '0.3.4', [string]$OutputDirectory,
+param([string]$Version = '0.3.5', [string]$OutputDirectory,
       [string]$CompilerPath, [switch]$ValidateOnly)
 
 $ErrorActionPreference = 'Stop'
