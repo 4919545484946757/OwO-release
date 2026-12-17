@@ -234,6 +234,9 @@ bool valid_candidate_layout(const Message& message) {
 }
 
 bool valid_feedback_input(const Message& message) {
+    if (!message.composition_complete && message.type != MessageType::candidate_committed) return false;
+    if (message.type == MessageType::candidate_committed && message.text.empty())
+        return message.composition_complete && message.input.empty() && message.context.empty();
     if (message.type == MessageType::zero_candidate_request)
         return message.input == "pinyin" || message.input == "eco" || message.input == "performance";
     if (message.type != MessageType::candidate_committed &&
@@ -372,7 +375,8 @@ std::string encode_message(const Message& message) {
            ",\"context_generation\":" + std::to_string(message.context_generation) +
            ",\"text\":\"" + escaped + "\",\"candidates\":" + encoded_candidates +
            ",\"page\":" + std::to_string(message.page) +
-           ",\"has_more\":" + (message.has_more ? "true" : "false") +
+           ",\"has_more\":" + ((message.type == MessageType::candidate_committed
+                ? !message.composition_complete : message.has_more) ? "true" : "false") +
            ",\"model_pending\":" + (message.model_pending ? "true" : "false") +
            ",\"defer_expensive_candidates\":" +
                (message.defer_expensive_candidates ? "true" : "false") +
@@ -610,6 +614,10 @@ DecodeResult decode_message(const std::string_view json) {
              output.message.type != MessageType::candidate_committed &&
              output.message.type != MessageType::zero_candidate_request)) goto invalid;
         output.message.input_scheme = *scheme;
+    }
+    if (output.message.type == MessageType::candidate_committed) {
+        output.message.composition_complete = !output.message.has_more;
+        output.message.has_more = false;
     }
     if (!consume(json, offset, "}") || offset != json.size()) goto invalid;
     if (!valid_candidate_consumed(output.message) ||

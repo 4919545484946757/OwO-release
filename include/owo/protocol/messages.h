@@ -69,6 +69,10 @@ struct Message {
     std::vector<std::vector<std::uint64_t>> following_groups;
     // Optional for legacy clients; only native candidate providers use this lane.
     std::string input_scheme;
+    // Legacy feedback is a completed input; newer TSF sends fragment learning
+    // separately from a text-free completion marker. On the wire, commit-only
+    // feedback reuses the previously unused has_more bit for continuation.
+    bool composition_complete{true};
 };
 
 struct DecodeResult {

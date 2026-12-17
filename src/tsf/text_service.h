@@ -166,6 +166,7 @@ private:
         bool symbol_composition{};
         std::vector<std::uint64_t> manual_breaks;
         std::string input_scheme;
+        bool composition_complete{true};
     };
     enum class HitKind : std::uint8_t {
         pinyin_cursor,
@@ -285,6 +286,7 @@ private:
     [[nodiscard]] std::wstring agent_preview_text() const;
     void queue_commit_feedback(std::wstring candidate, std::wstring input,
                                std::wstring context);
+    void queue_input_completed();
     void queue_agent_context(std::wstring text);
     void rotate_agent_context();
     void append_language_context(std::wstring_view text);

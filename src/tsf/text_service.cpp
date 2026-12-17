@@ -5104,6 +5104,21 @@ void TextService::queue_commit_feedback(std::wstring candidate, std::wstring inp
         next_request_id_++, context_generation_, 0, std::move(candidate), false, true,
         std::move(input), std::move(context)});
     feedback_requests_.back().input_scheme = shortcut_config_.input_scheme;
+    feedback_requests_.back().composition_complete = false;
+    request_ready_.notify_one();
+}
+
+void TextService::queue_input_completed() {
+    if (game_typing_only_ ||
+        (shortcut_config_.input_scheme != "full_pinyin" && shortcut_config_.input_scheme != "exact_code")) return;
+    std::lock_guard lock(request_mutex_);
+    PendingRequest request;
+    request.type = static_cast<std::uint8_t>(protocol::MessageType::candidate_committed);
+    request.request_id = next_request_id_++;
+    request.generation = context_generation_;
+    request.input_scheme = shortcut_config_.input_scheme;
+    // No text, context or private metadata is carried by the activity tick.
+    feedback_requests_.push_back(std::move(request));
     request_ready_.notify_one();
 }
 
@@ -5151,6 +5166,7 @@ void TextService::worker_loop(const std::stop_token stop_token) {
         paged_message.symbol_composition = request.symbol_composition;
         paged_message.manual_breaks = request.manual_breaks;
         paged_message.input_scheme = request.input_scheme;
+        paged_message.composition_complete = request.composition_complete;
         paged_message.application_context_id = request.application_context.context_id;
         paged_message.application_process_id = request.application_context.process_id;
         paged_message.application_thread_id = request.application_context.thread_id;
@@ -7153,6 +7169,7 @@ HRESULT TextService::commit_candidate(ITfContext* context, const std::size_t ind
         if (combined && completed)
             queue_commit_feedback(std::move(completed->text), std::move(completed->input),
                                   std::move(completed->context));
+        if (finishes_composition) queue_input_completed();
         reset_learning_chain();
         learning_chain_ = std::move(learning_chain);
         if (!learning_chain_.empty() && committed_end) {
@@ -7246,6 +7263,7 @@ HRESULT TextService::commit_text(ITfContext* context, std::wstring text, bool* l
 HRESULT TextService::commit_raw_input(ITfContext* context) {
     if (context == nullptr || input_buffer_.empty()) return E_INVALIDARG;
     const bool local_chat = game_typing_only_;
+    const bool had_chosen_fragment = !learning_chain_.empty();
     const std::wstring committed = input_buffer_;
     auto* session = new (std::nothrow) CommitEditSession(context, committed, nullptr, {}, false,
         inline_preedit_ ? inline_preedit_->prepare_commit(context) : nullptr, false, game_write_check(context));
@@ -7259,6 +7277,7 @@ HRESULT TextService::commit_raw_input(ITfContext* context) {
         clear_candidate_undo();
         if (!local_chat) append_language_context(committed);
         clear_composition();
+        if (!local_chat && had_chosen_fragment) queue_input_completed();
         // Raw spellings are not linguistic context, but a trailing number is
         // useful for the next word, including hosts without readable context.
         recent_language_context_ = !local_chat && engine::ranking_context_ends_in_number(std::wstring_view(committed)) ? L"0" : L"";
@@ -7302,6 +7321,7 @@ HRESULT TextService::commit_pending_composition(ITfContext* context) {
         if (combined && completed && !composite_text.empty())
             queue_commit_feedback(std::move(completed->text), std::move(completed->input),
                                   std::move(completed->context));
+        if (!staged.empty() || !learning_chain.empty()) queue_input_completed();
         clear_composition();
         remember_candidate_undo(context, std::move(undo_input), std::move(undo));
     }

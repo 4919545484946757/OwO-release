@@ -101,6 +101,7 @@ void UserFrequencyStore::clear_learning() {
     singleton_times_.clear();
     contextual_singleton_times_.clear();
     language_singleton_times_.clear();
+    input_sequence_ = 0;
     rebuild_user_lexicon();
 }
 std::string UserFrequencyStore::edit_words(const std::vector<UserLexiconEntry> &entries,

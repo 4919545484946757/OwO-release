@@ -90,14 +90,17 @@ int main() {
             std::cerr << detail << '\n';
         }
     };
-    const auto learn = [&](std::string input, std::string text) {
+    std::uint64_t expected_completed = 0;
+    const auto learn = [&](std::string input, std::string text, bool complete = true) {
         protocol::Message request{protocol::MessageType::candidate_committed, ++id, 888,
                                   std::move(text)};
         request.input = std::move(input);
+        request.composition_complete = complete;
         const auto response = send(core_pipe, request);
         check(response.validation &&
                   response.message.type == protocol::MessageType::acknowledgement,
               "Learning feedback was not acknowledged");
+        if (complete && settings.user_learning_enabled) ++expected_completed;
     };
     const auto query = [&](std::string input, bool expanded, bool update) {
         protocol::Message request{protocol::MessageType::candidate_request, ++id, 888,
@@ -116,6 +119,12 @@ int main() {
         return response;
     };
     check(query("keyi", false, false).message.candidates.front() == "可以", "Baseline changed");
+    // Two fragments and a joined phrase are three learning records, but
+    // only the terminal empty marker advances the completed-input clock.
+    learn("ni", "你", false);
+    learn("hao", "好", false);
+    learn("nihao", "你好", false);
+    learn("", "");
     for (const auto input : {"ejirenyuan", "ejry", "ejiren'y", "e'j'r'y"})
         for (const bool expanded : {false, true})
             for (const bool ranked : {false, true}) {
@@ -204,6 +213,7 @@ int main() {
               "俄籍人员") != disabled.message.candidates.end(), "Learning switch erased an existing abbreviated word");
     }
     learn("keyi", "刻意"); // Acknowledged, but the disabled learning switch must not record it.
+    learn("", "");
     check(query("keyi", false, false).message.candidates.front() == "刻意" &&
               query("ke", false, false).message.candidates.front() == "克" &&
               query("ky", false, false).message.candidates.front() == "刻意",
@@ -222,6 +232,8 @@ int main() {
               reloaded.contextual_count("ke", "克") == 2 &&
               reloaded.contextual_count("ky", "刻意") == 2,
           "Acknowledged learning was lost after orderly shutdown/reload");
+    check(reloaded.completed_inputs() == expected_completed && reloaded.count("你好") == 1,
+          "Fragments, cache refresh, disabled learning or reload changed the completed-input clock");
     monitor.stop();
     std::filesystem::remove_all(root);
     return ok ? 0 : 5;

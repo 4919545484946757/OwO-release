@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
     std::uint64_t now = 1'000'000;
     UserFrequencyStore frequency([&] { return now; });
     frequency.record("dongkeyi", "董柯伊");
-    now += 61;
+    now += 1000 * 7200;
     const FullPinyinSchema schema;
     CandidateGenerator generator(lexicon, nullptr, &frequency);
     bool ok = true;
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
     if (shared.contextual_count("ejry", "俄籍人员") != 0 || shared.count("俄籍人员") != 4) return 8;
     shared.record("moyuer", "莫玉珥");
     if (shared.lookup_related("myer", 8).empty() || !shared.lookup_related("myer", 8).front().preferred) return 10;
-    now += 61;
+    for (int n = 0; n < 12; ++n) shared.complete_input();
     if (shared.lookup_related("myer", 8).empty() || shared.lookup_related("myer", 8).front().preferred) return 11;
     shared.clear_learning();
     if (!shared.lookup_related("ejry", 8).empty()) return 9;

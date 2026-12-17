@@ -18,17 +18,39 @@ namespace owo::engine {
 namespace {
 
 constexpr std::array<unsigned char, 4> kMagic{'O', 'W', 'U', 'F'};
-constexpr std::uint32_t kVersion = 4;
-using ObservationTimes = std::unordered_map<std::string, std::uint64_t>;
+constexpr std::uint32_t kVersion = 5;
+using ObservationTimes = std::unordered_map<std::string, UserFrequencyObservation>;
 constexpr auto kConfirmedObservation = (std::numeric_limits<std::uint64_t>::max)();
+constexpr std::uint64_t kSecondsPerAgeUnit = 2 * 60 * 60;
+constexpr std::uint64_t kForgottenAge = 1000;
+constexpr std::uint64_t kMaximumSingletonLifetime = kSecondsPerAgeUnit * kForgottenAge;
+constexpr std::uint64_t kHighAge = 12;
+constexpr std::uint32_t kMediumMaximum = 60;
 
-std::uint64_t observation_age(const std::uint64_t now, const std::uint64_t observed) {
-    // A wall-clock rollback must not revive an old one-off preference.
-    return now >= observed ? now - observed : 60;
+std::uint64_t observation_age(std::uint64_t now, std::uint64_t sequence,
+                              const UserFrequencyObservation observed) {
+    // No timestamp (legacy), invalid sequence or a clock rollback cannot
+    // resurrect an old one-off preference.
+    if (!observed.time || now < observed.time || sequence < observed.input_sequence)
+        return kForgottenAge;
+    const auto elapsed = (std::min)(kForgottenAge, (now - observed.time) / kSecondsPerAgeUnit);
+    const auto typed = (std::min)(kForgottenAge, sequence - observed.input_sequence);
+    return (std::min)(kForgottenAge, elapsed + typed);
+}
+
+std::uint64_t singleton_percent(std::uint64_t age) {
+    // Preserve immediate preference, then spend much longer in the medium
+    // and low stages. Only excessive inactivity removes the learning bonus.
+    if (age <= 4) return 100;
+    if (age < kHighAge) return 100 - (age - 4) * 40 / 8;
+    if (age < 120) return kMediumMaximum - (age - 12) * 25 / 108;
+    if (age < 600) return 35 - (age - 120) * 27 / 480;
+    if (age < kForgottenAge) return (8 * (kForgottenAge - age) + 399) / 400;
+    return 0;
 }
 void observe_singleton(ObservationTimes& times, const std::string& key,
                        const std::uint32_t previous, const std::uint32_t amount,
-                       const std::uint64_t now) {
+                       const UserFrequencyObservation now) {
     if (previous == 0 && amount == 1) times[key] = now;
     else times.erase(key);
 }
@@ -204,7 +226,7 @@ bool decode(const std::filesystem::path& path,
             std::unordered_map<std::string, std::uint32_t>& contextual_counts,
             std::unordered_map<std::string, std::uint32_t>& language_context_counts,
             ObservationTimes& singles, ObservationTimes& contextual_singles,
-            ObservationTimes& language_singles) {
+            ObservationTimes& language_singles, std::uint64_t& input_sequence) {
     std::ifstream input(path, std::ios::binary);
     if (!input) return false;
     std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(input)), {});
@@ -216,6 +238,8 @@ bool decode(const std::filesystem::path& path,
     if (!read_u32(bytes, offset, version) || version < 1 || version > kVersion ||
         !read_u32(bytes, offset, entry_count) || !read_u64(bytes, offset, expected) ||
         checksum(std::span(bytes).subspan(offset)) != expected) return false;
+    std::uint64_t parsed_sequence{};
+    if (version >= 5 && !read_u64(bytes, offset, parsed_sequence)) return false;
     std::unordered_map<std::string, std::uint32_t> parsed;
     std::unordered_map<std::string, std::uint32_t> parsed_contextual;
     std::unordered_map<std::string, std::uint32_t> parsed_language_context;
@@ -242,6 +266,10 @@ bool decode(const std::filesystem::path& path,
         if (!read_u32(bytes, offset, count) || count == 0) return false;
         std::uint64_t observed = count == 1 ? 0 : kConfirmedObservation;
         if (version >= 4 && !read_u64(bytes, offset, observed)) return false;
+        std::uint64_t observed_sequence{};
+        if (version >= 5 && (!read_u64(bytes, offset, observed_sequence) ||
+            observed_sequence > parsed_sequence)) return false;
+        const UserFrequencyObservation observation{observed, observed_sequence};
         if (!context_text.empty() && !input_text.empty()) {
             redact_ranking_numbers(context_text);
             context_text.push_back('\0');
@@ -250,22 +278,22 @@ bool decode(const std::filesystem::path& path,
             context_text += text;
             const auto [entry, added] = parsed_language_context.try_emplace(std::move(context_text), count);
             if (added) {
-                if (count == 1 && observed != kConfirmedObservation) parsed_language_singles.emplace(entry->first, observed);
+                if (count == 1 && observed != kConfirmedObservation) parsed_language_singles.emplace(entry->first, observation);
             } else {
                 // Legacy raw-number keys can coalesce, including suffixes from
                 // the same observation. Do not sum and amplify their evidence.
                 entry->second = (std::max)(entry->second, count);
                 if (entry->second > 1 || observed == kConfirmedObservation) parsed_language_singles.erase(entry->first);
                 else if (auto time = parsed_language_singles.find(entry->first); time != parsed_language_singles.end())
-                    time->second = (std::max)(time->second, observed);
+                    if (time->second.time < observed) time->second = observation;
             }
         } else if (input_text.empty()) {
-            if (count == 1 && observed != kConfirmedObservation) parsed_singles.emplace(text, observed);
+            if (count == 1 && observed != kConfirmedObservation) parsed_singles.emplace(text, observation);
             if (!parsed.emplace(std::move(text), count).second) return false;
         } else {
             input_text.push_back('\0');
             input_text += text;
-            if (count == 1 && observed != kConfirmedObservation) parsed_contextual_singles.emplace(input_text, observed);
+            if (count == 1 && observed != kConfirmedObservation) parsed_contextual_singles.emplace(input_text, observation);
             if (!parsed_contextual.emplace(std::move(input_text), count).second) return false;
         }
     }
@@ -276,6 +304,7 @@ bool decode(const std::filesystem::path& path,
     singles = std::move(parsed_singles);
     contextual_singles = std::move(parsed_contextual_singles);
     language_singles = std::move(parsed_language_singles);
+    input_sequence = parsed_sequence;
     return true;
 }
 
@@ -284,13 +313,13 @@ std::vector<unsigned char> encode(
     const std::unordered_map<std::string, std::uint32_t>& contextual_counts,
     const std::unordered_map<std::string, std::uint32_t>& language_context_counts,
     const ObservationTimes& singles, const ObservationTimes& contextual_singles,
-    const ObservationTimes& language_singles) {
-    struct Entry { std::string context; std::string input; std::string text; std::uint32_t count{}; std::uint64_t observed{kConfirmedObservation}; };
+    const ObservationTimes& language_singles, std::uint64_t input_sequence) {
+    struct Entry { std::string context; std::string input; std::string text; std::uint32_t count{}; UserFrequencyObservation observed{kConfirmedObservation, 0}; };
     std::vector<Entry> ordered;
     ordered.reserve(counts.size() + contextual_counts.size() + language_context_counts.size());
     const auto observed_at = [](const ObservationTimes& times, const std::string& key, std::uint32_t count) {
         const auto found = times.find(key);
-        return count == 1 && found != times.end() ? found->second : kConfirmedObservation;
+        return count == 1 && found != times.end() ? found->second : UserFrequencyObservation{kConfirmedObservation, 0};
     };
     for (const auto& [text, count] : counts) ordered.push_back({{}, {}, text, count, observed_at(singles, text, count)});
     for (const auto& [key, count] : contextual_counts) {
@@ -313,6 +342,7 @@ std::vector<unsigned char> encode(
         return left.text < right.text;
     });
     std::vector<unsigned char> payload;
+    append_u64(payload, input_sequence);
     for (const auto& entry : ordered) {
         append_u32(payload, static_cast<std::uint32_t>(entry.context.size()));
         append_u32(payload, static_cast<std::uint32_t>(entry.input.size()));
@@ -321,7 +351,8 @@ std::vector<unsigned char> encode(
         payload.insert(payload.end(), entry.input.begin(), entry.input.end());
         payload.insert(payload.end(), entry.text.begin(), entry.text.end());
         append_u32(payload, entry.count);
-        append_u64(payload, entry.observed);
+        append_u64(payload, entry.observed.time);
+        append_u64(payload, entry.observed.input_sequence);
     }
     std::vector<unsigned char> output(kMagic.begin(), kMagic.end());
     append_u32(output, kVersion);
@@ -344,21 +375,30 @@ std::int64_t UserFrequencyStore::decay_singleton(const std::int64_t score, const
                                                 const ObservationTimes& times) const {
     const auto found = times.find(std::string(key));
     if (found == times.end()) return score;
-    const auto age = observation_age(clock_(), found->second);
-    if (age >= 60) return 0;
-    // Linear decay to 25% at 30 s, then to zero at 60 s.
-    const auto percent = age <= 30 ? 100 - age * 75 / 30 : (60 - age) * 25 / 30;
+    const auto percent = singleton_percent(observation_age(clock_(), input_sequence_, found->second));
     return score * static_cast<std::int64_t>(percent) / 100;
 }
 bool UserFrequencyStore::preferred_observation(const std::string_view key, const ObservationTimes& times) const {
     const auto found = times.find(std::string(key));
-    return found == times.end() || observation_age(clock_(), found->second) < 10;
+    return found == times.end() || observation_age(clock_(), input_sequence_, found->second) < kHighAge;
+}
+bool UserFrequencyStore::retains_singleton(const std::string& key, const ObservationTimes& times) const {
+    const auto found = times.find(key);
+    return found != times.end() && observation_age(clock_(), input_sequence_, found->second) < kForgottenAge;
+}
+std::uint32_t UserFrequencyStore::retention_percent(std::string_view key, const ObservationTimes& times) const {
+    const auto found = times.find(std::string(key));
+    return found == times.end() ? 100U : static_cast<std::uint32_t>(
+        singleton_percent(observation_age(clock_(), input_sequence_, found->second)));
+}
+void UserFrequencyStore::complete_input() noexcept {
+    if (input_sequence_ != (std::numeric_limits<std::uint64_t>::max)()) ++input_sequence_;
 }
 std::uint64_t UserFrequencyStore::ranking_epoch() const {
     const auto now = clock_();
     if (now >= singleton_expires_at_ || (singleton_times_.empty() &&
         contextual_singleton_times_.empty() && language_singleton_times_.empty())) return 0;
-    return now / 5;
+    return (now / 60) ^ (input_sequence_ * 0x9e3779b97f4a7c15ULL);
 }
 
 UserFrequencyIoResult UserFrequencyStore::load(const std::filesystem::path& path) {
@@ -371,13 +411,14 @@ UserFrequencyIoResult UserFrequencyStore::load(const std::filesystem::path& path
     user_lexicon_times_.clear();
     singleton_times_.clear(); contextual_singleton_times_.clear(); language_singleton_times_.clear();
     singleton_expires_at_ = 0;
+    input_sequence_ = 0;
     if (!std::filesystem::exists(path)) return {true, false, {}};
-    if (decode(path, counts_, contextual_counts_, language_context_counts_, singleton_times_, contextual_singleton_times_, language_singleton_times_)) {
+    if (decode(path, counts_, contextual_counts_, language_context_counts_, singleton_times_, contextual_singleton_times_, language_singleton_times_, input_sequence_)) {
         rebuild_user_lexicon();
         return {true, false, {}};
     }
     auto backup = path; backup += L".bak";
-    if (decode(backup, counts_, contextual_counts_, language_context_counts_, singleton_times_, contextual_singleton_times_, language_singleton_times_)) {
+    if (decode(backup, counts_, contextual_counts_, language_context_counts_, singleton_times_, contextual_singleton_times_, language_singleton_times_, input_sequence_)) {
         rebuild_user_lexicon();
         return {true, true, {}};
     }
@@ -391,8 +432,8 @@ void UserFrequencyStore::rebuild_user_lexicon() {
     singleton_expires_at_ = 0;
     for (const auto* times : {&singleton_times_, &contextual_singleton_times_, &language_singleton_times_})
         for (const auto& [key, observed] : *times)
-            if (observed <= (std::numeric_limits<std::uint64_t>::max)() - 60)
-                singleton_expires_at_ = (std::max)(singleton_expires_at_, observed + 60);
+            if (observed.time && observed.time <= (std::numeric_limits<std::uint64_t>::max)() - kMaximumSingletonLifetime)
+                singleton_expires_at_ = (std::max)(singleton_expires_at_, observed.time + kMaximumSingletonLifetime);
     for (const auto& [key, count] : contextual_counts_) {
         const auto separator = key.find('\0');
         if (separator == std::string::npos || separator == 0 ||
@@ -420,15 +461,15 @@ void UserFrequencyStore::record(const std::string_view input, const std::string_
     key.push_back('\0');
     key += text;
     const auto previous = contextual_count(input, text);
-    observe_singleton(contextual_singleton_times_, key, previous, amount, clock_());
+    observe_singleton(contextual_singleton_times_, key, previous, amount, {clock_(), input_sequence_});
     if (previous == 0 && amount == 1)
-        singleton_expires_at_ = (std::max)(singleton_expires_at_, clock_() + 60);
+        singleton_expires_at_ = (std::max)(singleton_expires_at_, clock_() + kMaximumSingletonLifetime);
     std::string group(input);
     group.push_back('\0');
     const auto decayed = record_bounded(
         contextual_counts_, key, amount, kInputCountCeiling,
-        [&group](const std::string_view candidate) {
-            return candidate.starts_with(group);
+        [this, &group](const std::string& candidate) {
+            return candidate.starts_with(group) && !retains_singleton(candidate, contextual_singleton_times_);
         });
     if (decayed) {
         prune_singletons(contextual_singleton_times_, contextual_counts_);
@@ -461,14 +502,14 @@ void UserFrequencyStore::record(const std::string_view context, const std::strin
         key += text;
         const auto found = language_context_counts_.find(key);
         if (found == language_context_counts_.end() && amount == 1)
-            singleton_expires_at_ = (std::max)(singleton_expires_at_, clock_() + 60);
+            singleton_expires_at_ = (std::max)(singleton_expires_at_, clock_() + kMaximumSingletonLifetime);
         observe_singleton(language_singleton_times_, key,
-            found == language_context_counts_.end() ? 0 : found->second, amount, clock_());
+            found == language_context_counts_.end() ? 0 : found->second, amount, {clock_(), input_sequence_});
         const auto decayed = record_bounded(
             language_context_counts_, key, amount,
             kLanguageContextCountCeiling,
-            [&group](const std::string_view candidate) {
-                return candidate.starts_with(group);
+            [this, &group](const std::string& candidate) {
+                return candidate.starts_with(group) && !retains_singleton(candidate, language_singleton_times_);
             });
         if (decayed) prune_singletons(language_singleton_times_, language_context_counts_);
     }
@@ -482,10 +523,10 @@ void UserFrequencyStore::record(const std::string_view text, const std::uint32_t
     if (text.empty() || amount == 0) return;
     const std::string key(text);
     if (count(text) == 0 && amount == 1)
-        singleton_expires_at_ = (std::max)(singleton_expires_at_, clock_() + 60);
-    observe_singleton(singleton_times_, key, count(text), amount, clock_());
+        singleton_expires_at_ = (std::max)(singleton_expires_at_, clock_() + kMaximumSingletonLifetime);
+    observe_singleton(singleton_times_, key, count(text), amount, {clock_(), input_sequence_});
     if (record_bounded(counts_, key, amount, kGlobalCountCeiling,
-                       [](const std::string_view) { return true; }))
+                       [this](const std::string& candidate) { return !retains_singleton(candidate, singleton_times_); }))
         prune_singletons(singleton_times_, counts_);
 }
 
@@ -559,13 +600,14 @@ std::vector<UserLexiconEntry> UserFrequencyStore::lookup(
     entries.reserve((std::min)(limit, found->second.size()));
     for (const auto& [text, count] : found->second) {
         const auto times = user_lexicon_times_.find(found->first);
-        const bool preferred = times == user_lexicon_times_.end() || preferred_observation(text, times->second);
-        entries.push_back({text, count, found->first, preferred});
+        const auto weight = times == user_lexicon_times_.end() ? 100U : retention_percent(text, times->second);
+        entries.push_back({text, count, found->first, weight > kMediumMaximum, weight});
     }
     const auto better = [](const UserLexiconEntry& left,
                            const UserLexiconEntry& right) {
         if (left.preferred != right.preferred) return left.preferred;
         if (left.count != right.count) return left.count > right.count;
+        if (left.retention_percent != right.retention_percent) return left.retention_percent > right.retention_percent;
         return left.text < right.text;
     };
     if (entries.size() > limit) {
@@ -585,6 +627,7 @@ std::vector<UserLexiconEntry> UserFrequencyStore::lookup_related(
     const auto better = [](const auto& a, const auto& b) {
         if (a.preferred != b.preferred) return a.preferred;
         if (a.count != b.count) return a.count > b.count;
+        if (a.retention_percent != b.retention_percent) return a.retention_percent > b.retention_percent;
         if (a.input != b.input) return a.input < b.input;
         return a.text < b.text;
     };
@@ -616,8 +659,8 @@ std::vector<UserLexiconEntry> UserFrequencyStore::lookup_prefix(
             continue;
         for (const auto& [text, count] : words) {
             const auto times = user_lexicon_times_.find(learned_input);
-            const bool preferred = times == user_lexicon_times_.end() || preferred_observation(text, times->second);
-            entries.push_back({text, count, learned_input, preferred});
+            const auto weight = times == user_lexicon_times_.end() ? 100U : retention_percent(text, times->second);
+            entries.push_back({text, count, learned_input, weight > kMediumMaximum, weight});
         }
     }
     const auto better = [](const UserLexiconEntry& left,
@@ -626,6 +669,7 @@ std::vector<UserLexiconEntry> UserFrequencyStore::lookup_prefix(
             return left.input.size() < right.input.size();
         if (left.preferred != right.preferred) return left.preferred;
         if (left.count != right.count) return left.count > right.count;
+        if (left.retention_percent != right.retention_percent) return left.retention_percent > right.retention_percent;
         if (left.input != right.input) return left.input < right.input;
         return left.text < right.text;
     };
@@ -640,7 +684,7 @@ std::vector<UserLexiconEntry> UserFrequencyStore::lookup_prefix(
 
 UserFrequencyIoResult UserFrequencyStore::flush() const {
     if (path_.empty()) return {false, false, "user frequency path is not set"};
-    const auto bytes = encode(counts_, contextual_counts_, language_context_counts_, singleton_times_, contextual_singleton_times_, language_singleton_times_);
+    const auto bytes = encode(counts_, contextual_counts_, language_context_counts_, singleton_times_, contextual_singleton_times_, language_singleton_times_, input_sequence_);
     if (bytes.size() > kMaximumFileBytes) return {false, false, "user frequency exceeds size limit"};
     auto temporary = path_; temporary += L".tmp";
     auto backup = path_; backup += L".bak";

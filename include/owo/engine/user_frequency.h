@@ -17,6 +17,8 @@ struct UserLexiconEntry {
     std::uint32_t count{};
     std::string input;
     bool preferred{true};
+    // Used to keep recent singletons in bounded recall before scoring.
+    std::uint32_t retention_percent{100};
 };
 
 class UserFrequencyModel {
@@ -78,6 +80,11 @@ struct UserLexiconPage {
     std::size_t total{};
 };
 
+struct UserFrequencyObservation {
+    std::uint64_t time{};
+    std::uint64_t input_sequence{};
+};
+
 class UserFrequencyStore final : public UserFrequencyModel {
 public:
     using Clock = std::function<std::uint64_t()>;
@@ -87,6 +94,9 @@ public:
     void record(std::string_view input, std::string_view text, std::uint32_t amount = 1);
     void record(std::string_view context, std::string_view input, std::string_view text,
                 std::uint32_t amount = 1);
+    // Independent from the number of learned fragments/phrases.
+    void complete_input() noexcept;
+    [[nodiscard]] std::uint64_t completed_inputs() const noexcept { return input_sequence_; }
     void set_sensitivity(std::uint32_t sensitivity) noexcept;
     [[nodiscard]] std::uint32_t count(std::string_view text) const;
     [[nodiscard]] std::uint32_t contextual_count(std::string_view input,
@@ -118,11 +128,15 @@ public:
 
 private:
     void rebuild_user_lexicon();
-    using ObservationTimes = std::unordered_map<std::string, std::uint64_t>;
+    using ObservationTimes = std::unordered_map<std::string, UserFrequencyObservation>;
     [[nodiscard]] std::int64_t decay_singleton(std::int64_t score, std::string_view key,
                                               const ObservationTimes& times) const;
     [[nodiscard]] bool preferred_observation(std::string_view key,
                                             const ObservationTimes& times) const;
+    [[nodiscard]] bool retains_singleton(const std::string& key,
+                                         const ObservationTimes& times) const;
+    [[nodiscard]] std::uint32_t retention_percent(std::string_view key,
+                                                   const ObservationTimes& times) const;
 
     std::filesystem::path path_;
     std::unordered_map<std::string, std::uint32_t> counts_;
@@ -131,6 +145,7 @@ private:
     ObservationTimes singleton_times_, contextual_singleton_times_, language_singleton_times_;
     std::unordered_map<std::string, ObservationTimes> user_lexicon_times_;
     Clock clock_;
+    std::uint64_t input_sequence_{};
     std::uint64_t singleton_expires_at_{};
     std::unordered_map<std::string,
                        std::unordered_map<std::string, std::uint32_t>> user_lexicon_;

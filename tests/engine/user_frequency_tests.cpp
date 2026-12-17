@@ -63,7 +63,7 @@ void write_v2(const std::filesystem::path& path) {
                  static_cast<std::streamsize>(bytes.size()));
 }
 
-void write_v3_singletons(const std::filesystem::path& path) {
+void write_v3_singletons(const std::filesystem::path& path, std::uint64_t observed = 0) {
     std::vector<unsigned char> payload;
     for (const auto context : {std::string_view{}, std::string_view{"旧上下文"}}) {
         constexpr std::string_view input = "nihao", text = "旧单次词";
@@ -74,9 +74,10 @@ void write_v3_singletons(const std::filesystem::path& path) {
         payload.insert(payload.end(), input.begin(), input.end());
         payload.insert(payload.end(), text.begin(), text.end());
         append_u32(payload, 1);
+        if (observed) append_u64(payload, observed);
     }
     std::vector<unsigned char> bytes{'O', 'W', 'U', 'F'};
-    append_u32(bytes, 3);
+    append_u32(bytes, observed ? 4 : 3);
     append_u32(bytes, 2);
     append_u64(bytes, checksum(payload));
     bytes.insert(bytes.end(), payload.begin(), payload.end());
@@ -167,7 +168,7 @@ int main() {
     ageing.record("旧词");
     ageing.record("热点", (std::numeric_limits<std::uint32_t>::max)());
     const auto maximum_global_score = ageing.score("热点");
-    if (ageing.count("旧词") != 0 || ageing.count("热点") > 256 ||
+    if (ageing.count("旧词") != 1 || ageing.score("旧词") <= 0 || ageing.count("热点") > 256 ||
         maximum_global_score <= 0) return 11;
     ageing.record("热点");
     if (ageing.count("热点") >= 256 ||
@@ -177,13 +178,13 @@ int main() {
     ageing.record("ceshi", "新测试",
                   (std::numeric_limits<std::uint32_t>::max)());
     const auto aged_input_entries = ageing.lookup("ceshi", 4);
-    if (aged_input_entries.size() != 1 ||
+    if (aged_input_entries.size() != 2 ||
         aged_input_entries.front().text != "新测试" ||
         aged_input_entries.front().count > 128) return 13;
     ageing.record("同一上下文", "ceshi", "旧上下文");
     ageing.record("同一上下文", "ceshi", "新上下文",
                   (std::numeric_limits<std::uint32_t>::max)());
-    if (ageing.language_context_score("同一上下文", "ceshi", "旧上下文") != 0 ||
+    if (ageing.language_context_score("同一上下文", "ceshi", "旧上下文") <= 0 ||
         ageing.language_context_score("同一上下文", "ceshi", "新上下文") <= 0)
         return 14;
     std::filesystem::remove(path.wstring() + L".ageing", ignored);
@@ -224,19 +225,27 @@ int main() {
     if (initial_global <= 0 || initial_input <= 0 || initial_language <= 0 ||
         !timed.lookup("ceshi", 1).front().preferred ||
         !timed.preferred("ce'shi", "单次词") || timed.preferred("ce", "单次词")) return 19;
-    now += 10;
-    if (timed.lookup("ceshi", 1).front().preferred || timed.preferred("ceshi", "单次词") ||
+    now += 60; // Old timeout would already have erased this preference.
+    if (!timed.preferred("ceshi", "单次词") || timed.score("单次词") != initial_global ||
         timed.ranking_epoch() == epoch) return 20;
-    now += 20;
-    if (timed.score("单次词") != initial_global / 4 ||
-        timed.contextual_score("ceshi", "单次词") != initial_input / 4 ||
-        timed.language_context_score("上下文", "ceshi", "单次词") > initial_language / 4)
+    for (int n = 0; n < 8; ++n) timed.complete_input();
+    now += 4 * 7200; // 8 completed inputs + 4 time units = medium stage.
+    if (timed.preferred("ceshi", "单次词") ||
+        timed.score("单次词") != initial_global * 60 / 100 ||
+        timed.contextual_score("ceshi", "单次词") != initial_input * 60 / 100 ||
+        timed.language_context_score("上下文", "ceshi", "单次词") != initial_language * 60 / 100)
         return 21;
     if (!timed.flush().success) return 22;
     owo::engine::UserFrequencyStore restarted([&] { return now; });
-    if (!restarted.load(timed_path).success || restarted.score("单次词") != initial_global / 4)
+    if (!restarted.load(timed_path).success || restarted.completed_inputs() != 8 ||
+        restarted.score("单次词") != initial_global * 60 / 100)
         return 23;
-    now += 30;
+    for (int n = 0; n < 108; ++n) restarted.complete_input(); // low stage
+    if (restarted.score("单次词") != initial_global * 35 / 100 ||
+        restarted.lookup("ceshi", 1).front().preferred) return 38;
+    for (int n = 0; n < 480; ++n) restarted.complete_input(); // excess decay
+    if (restarted.score("单次词") != initial_global * 8 / 100) return 39;
+    for (int n = 0; n < 400; ++n) restarted.complete_input();
     if (restarted.score("单次词") != 0 || restarted.contextual_score("ceshi", "单次词") != 0 ||
         restarted.language_context_score("上下文", "ceshi", "单次词") != 0 ||
         restarted.count("单次词") != 1 || restarted.lookup("ceshi", 1).size() != 1 ||
@@ -253,7 +262,7 @@ int main() {
         !confirmed.preferred("ce'shi", "单次词")) return 33;
     restarted.record("xi'an", "别名词");
     restarted.record("xian", "别名词");
-    now += 60;
+    now += 1000 * 7200;
     if (!restarted.lookup("xian", 1).front().preferred ||
         restarted.lookup("xian", 1).front().count != 2) return 26;
 
@@ -266,7 +275,7 @@ int main() {
     const auto parsed = owo::engine::FullPinyinSchema{}.parse("nihao", 32, false);
     const auto fresh = generator.generate(parsed, 32, true, {}, nullptr, {}, true, 7);
     if (fresh.empty() || !fresh.front().user_preferred()) return 27;
-    now += 60;
+    now += 1000 * 7200;
     const auto expired = generator.generate(parsed, 32, true, {}, nullptr, {}, true, 7);
     if (expired.empty() || expired.front().text != "你好") return 28;
     const auto custom = std::find_if(expired.begin(), expired.end(), [](const auto& candidate) {
@@ -290,6 +299,35 @@ int main() {
         v3.language_context_score("旧上下文", "nihao", "旧单次词") != 0 || !v3.flush().success) return 34;
     owo::engine::UserFrequencyStore migrated([&] { return now; });
     if (!migrated.load(v3_path).success || migrated.lookup("nihao", 1).front().preferred) return 35;
+    const auto v4_path = path.wstring() + L".v4";
+    write_v3_singletons(v4_path, now - 60);
+    owo::engine::UserFrequencyStore v4([&] { return now; });
+    if (!v4.load(v4_path).success || !v4.preferred("nihao", "旧单次词") ||
+        v4.completed_inputs() != 0 || v4.contextual_score("nihao", "旧单次词") <= 0) return 40;
+    for (int n = 0; n < 12; ++n) v4.complete_input();
+    if (!v4.flush().success) return 41;
+    owo::engine::UserFrequencyStore v5([&] { return now; });
+    if (!v5.load(v4_path).success || v5.completed_inputs() != 12 ||
+        v5.preferred("nihao", "旧单次词") ||
+        v5.contextual_score("nihao", "旧单次词") != v4.contextual_score("nihao", "旧单次词")) return 42;
+    owo::engine::UserFrequencyStore recall([&] { return now; });
+    recall.record("zidingyi", "A");
+    for (int n = 0; n < 120; ++n) recall.complete_input();
+    recall.record("zidingyi", "Z");
+    for (int n = 0; n < 12; ++n) recall.complete_input();
+    if (recall.lookup("zidingyi", 1).front().text != "Z" ||
+        recall.lookup_prefix("zidingy", 1).front().text != "Z" ||
+        recall.lookup_related("zdy", 1).front().text != "Z") return 43;
+    owo::engine::UserFrequencyStore cap([&] { return now; });
+    cap.record("ceshi", "过期词");
+    for (int n = 0; n < 1000; ++n) cap.complete_input();
+    if (cap.lookup("ceshi", 1).empty() || cap.score("过期词") != 0) return 44;
+    cap.record("ceshi", "热词", (std::numeric_limits<std::uint32_t>::max)());
+    if (cap.count("过期词") != 0 || cap.contextual_count("ceshi", "过期词") != 0) return 45;
+    cap.clear_learning();
+    if (cap.completed_inputs() != 0) return 46;
+    std::filesystem::remove(v4_path, ignored);
+    std::filesystem::remove(v4_path + L".bak", ignored);
     std::filesystem::remove(v3_path, ignored);
     restarted.record("ejirenyuan", "俄籍人员", 4);
     if (!restarted.flush().success) return 36;

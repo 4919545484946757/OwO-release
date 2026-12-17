@@ -3272,6 +3272,12 @@ int run_core_server(const wchar_t* pipe_name, const engine::Lexicon& base_lexico
                     ++learning_generation;
                     ++unflushed_selections;
                 }
+                if (user_frequency != nullptr && user_learning_enabled &&
+                    decoded.message.composition_complete) {
+                    user_frequency->complete_input();
+                    ++learning_generation;
+                    ++unflushed_selections;
+                }
                 if (unflushed_selections >= 32) {
                     const auto flushed = user_frequency->flush();
                     if (flushed.success) unflushed_selections = 0;

@@ -79,10 +79,22 @@ int main() {
     feedback.context = "我说";
     const auto decoded_feedback = decode_message(encode_message(feedback));
     if (!decoded_feedback.validation || decoded_feedback.message.input != feedback.input ||
-        decoded_feedback.message.context != feedback.context) {
+        decoded_feedback.message.context != feedback.context || !decoded_feedback.message.composition_complete) {
         std::cerr << "commit feedback input round trip failed\n";
         ++failures;
     }
+    feedback.composition_complete = false;
+    const auto fragment = decode_message(encode_message(feedback));
+    if (!fragment.validation || fragment.message.composition_complete) ++failures;
+    Message completion{MessageType::candidate_committed, 15, 6};
+    const auto completed = decode_message(encode_message(completion));
+    if (!completed.validation || !completed.message.composition_complete ||
+        !completed.message.text.empty()) ++failures;
+    completion.composition_complete = false;
+    if (!encode_message(completion).empty()) ++failures;
+    completion = {MessageType::candidate_request, 16, 6, "nihao"};
+    completion.composition_complete = false;
+    if (!encode_message(completion).empty()) ++failures;
     feedback.input = "ni hao";
     if (!encode_message(feedback).empty()) {
         std::cerr << "invalid commit feedback input was encoded\n";

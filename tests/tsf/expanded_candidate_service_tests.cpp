@@ -859,22 +859,30 @@ struct ExpandedCandidateTestAccess {
         preedit->update(editor.Get(), 1, L"do not replace selection", 0);
         if (preedit->active() || editor->doc.text != L"前文你好") return 73;
         service->clear_composition();
+        // Clear old feedback from earlier fixture cases; count text-free markers
+        // by their empty input and completion flag, not by fragment count.
+        service->feedback_requests_.clear();
+        const auto completion_markers = [&] {
+            return std::count_if(service->feedback_requests_.begin(), service->feedback_requests_.end(),
+                [](const auto& request) { return request.composition_complete && request.input.empty(); });
+        };
         editor.Attach(new preedit_fixture::Context());
         service->input_buffer_ = L"nihaoshijie"; service->input_cursor_ = 11;
         service->candidates_ = {L"你好"}; service->candidate_consumed_ = {5};
         preedit->update(editor.Get(), 1, L"ni'hao'shi'jie", 13);
         editor->composition->notify_end = false;
         if (FAILED(service->commit_candidate(editor.Get(), 0)) || editor->doc.text != L"前文你好" ||
-            service->input_buffer_ != L"shijie" || preedit->active()) return 75;
+            service->input_buffer_ != L"shijie" || preedit->active() || completion_markers() != 0) return 75;
         preedit->update(editor.Get(), 1, L"shi'jie", 7);
         editor->composition->notify_end = false;
         service->candidates_ = {L"世界"}; service->candidate_consumed_ = {6};
         service->candidate_request_pending_ = false;
         if (FAILED(service->commit_candidate(editor.Get(), 0)) || editor->doc.text != L"前文你好世界" ||
-            service->has_composition() || preedit->active()) return 76;
+            service->has_composition() || preedit->active() || completion_markers() != 1) return 76;
         service->input_buffer_ = L"ceshi"; service->input_cursor_ = 5;
         preedit->update(editor.Get(), 1, L"ce'shi", 6);
         if (FAILED(service->commit_raw_input(editor.Get())) || editor->doc.text != L"前文你好世界ceshi") return 77;
+        if (completion_markers() != 1) return 218;
         preedit->set_termination_commit(L"ceshi");
         preedit->update(editor.Get(), 1, L"ce'shi", 6);
         editor->composition->EndComposition(1);
@@ -898,7 +906,24 @@ struct ExpandedCandidateTestAccess {
         service->candidate_request_pending_ = false;
         service->candidate_symbol_preview_ = true;
         if (FAILED(service->commit_candidate(combined_editor.Get(), 0)) ||
-            combined_editor->doc.text != L"前文一、二" || service->has_composition()) return 101;
+            combined_editor->doc.text != L"前文一、二" || service->has_composition() ||
+            completion_markers() != 2) return 101;
+        // Deferred candidate mode selects two fragments without writing;
+        // only confirmation of the staged composition adds an activity tick.
+        service->shortcut_config_.candidate_immediate_commit_enabled = false;
+        service->input_buffer_ = L"nihaoshijie";
+        service->input_cursor_ = service->input_buffer_.size();
+        service->candidates_ = {L"你好"}; service->candidate_consumed_ = {5};
+        service->candidate_request_pending_ = false;
+        if (FAILED(service->commit_candidate(combined_editor.Get(), 0)) || completion_markers() != 2 ||
+            service->input_buffer_ != L"shijie") return 219;
+        service->candidates_ = {L"世界"}; service->candidate_consumed_ = {6};
+        service->candidate_request_pending_ = false;
+        if (FAILED(service->commit_candidate(combined_editor.Get(), 0)) || completion_markers() != 2 ||
+            !service->input_buffer_.empty()) return 220;
+        if (FAILED(service->commit_pending_composition(combined_editor.Get())) || completion_markers() != 3 ||
+            service->has_composition() || combined_editor->doc.text != L"前文一、二你好世界") return 221;
+        service->shortcut_config_.candidate_immediate_commit_enabled = true;
         // A published zero candidate is independent from normal numbered rows.
         service->foreground_focus_ = true;
         service->chinese_mode_ = true;
