@@ -89,6 +89,7 @@ struct ExpandedCandidateTestAccess {
         s->input_buffer_ = L"stale";
         s->set_game_foreground(game);
         if (!s->game_operation() || s->has_composition()) return 3;
+        if (s->game_notice_lifetime_.try_show(GetTickCount64(), true)) return 16;
         for (WPARAM vk : {UINT('W'), UINT('V'), UINT('1'), UINT(VK_SPACE), UINT(VK_UP), UINT(VK_OEM_COMMA)})
             if (key(vk, true) || key(vk)) return 4;
         keys[VK_CONTROL] = 0x80;
@@ -98,6 +99,7 @@ struct ExpandedCandidateTestAccess {
         keys[VK_SHIFT] = 0x80;
         if (!SetKeyboardState(keys) || !key(VK_SPACE, true) || !s->game_operation() ||
             !key(VK_SPACE) || s->game_operation()) return 7;
+        if (!s->game_notice_lifetime_.try_show(GetTickCount64(), true)) return 17;
         // The last modifier may be released before Space. No scheme picker
         // or repeat may consume that intermediate Ctrl+Space as another action.
         keys[VK_SHIFT] = 0;
@@ -114,12 +116,14 @@ struct ExpandedCandidateTestAccess {
         s->set_game_foreground(nullptr);
         if (s->game_scene_active() || s->game_gesture_key_ || key(VK_F8) ||
             s->shortcut_config_.input_scheme != "exact_code" || s->last_composing_scheme_ != "exact_code") return 12;
+        if (s->game_notice_lifetime_.try_show(GetTickCount64(), true)) return 18;
         // This fixture has no persisted store; restoring a scheme reloads the
         // defaults. Seed the multi-binding configuration for the next session.
         s->shortcut_config_.game_mode_shortcuts = {"F9", "F8"};
         s->set_game_foreground(game);
         s->toggle_game_scene(nullptr); // stale/lost focus messages cannot revive chat
         if (!s->game_operation()) return 13;
+        if (s->game_notice_lifetime_.try_show(GetTickCount64() + 1000, true)) return 19;
         auto preserved = kGameScenePreservedKeyGuid;
         preserved.Data2 ^= VK_F8;
         if (FAILED(s->OnPreservedKey(nullptr, preserved, &owned)) || !owned || s->game_operation() ||

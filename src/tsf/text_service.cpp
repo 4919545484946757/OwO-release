@@ -1459,8 +1459,9 @@ void TextService::set_game_foreground(HWND game) {
     struct EndTransition { bool& flag; ~EndTransition() { flag = false; } } transition{game_scene_transition_};
     const bool leaving = game_scene_active();
     ++game_session_epoch_;
+    // Entering or returning to a fullscreen game is a silent focus change.
+    // Only an explicit scene shortcut should request the scene list.
     game_notice_lifetime_.clear();
-    if (game) game_notice_lifetime_.request(GetTickCount64());
     game_config_check_after_ = 0;
     game_foreground_ = nullptr;
     game_input_scene_ = false;
@@ -1502,7 +1503,6 @@ void TextService::set_game_foreground(HWND game) {
     sync_preserved_language_key();
     sync_scheme_keyboard_hook();
     update_language_bar();
-    if (game) show_game_scene_notice(false, game);
 }
 
 void TextService::toggle_game_scene(HWND expected) {
